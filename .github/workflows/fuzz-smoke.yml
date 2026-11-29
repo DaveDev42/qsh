@@ -5,8 +5,8 @@ name: fuzz-smoke
 # accumulation — a background/local-only job, see `fuzz/README.md` — it is
 # a fixed, deterministic `-runs=<N>` pass over every target so a target
 # that fails to build, or that crashes on its own seed corpus, is caught
-# on every push instead of only whenever someone remembers to run it by
-# hand.
+# every night and on every pull request instead of only whenever someone
+# remembers to run it by hand.
 #
 # One job, one build: it loops `cargo fuzz run <t> -- -runs=<N>` over
 # `cargo fuzz list`'s own output rather than a hard-coded target list, so
@@ -26,32 +26,12 @@ name: fuzz-smoke
 #   The job is still outside `ci-ok`'s `needs`, so a red check here does
 #   not block a merge by itself.
 
+# Nightly and on pull requests (2026-11-29, runner-time diet). It used to run
+# on every push to main; the nightly skips itself when main is still the commit
+# its last successful nightly smoked.
 on:
-  push:
-    branches: [main]
-    # Pushes that touch only prose no test reads (ADRs, PLAN, ROADMAP, campaigns,
-    # RELEASE-NOTES, the testing/threat-model notes) skip this workflow: 78 of the 165
-    # pushes to main in 2026-10-30..11-29 were that and ran the full set for nothing.
-    # The docs that tests do read (docs/CLI.md, docs/PRD.md, docs/deploy/service.md,
-    # docs/design/architecture.md, docs/design/protocol.md, docs/man/, README.md) are
-    # re-included below, so a contract-doc drift still goes red. pull_request is not
-    # filtered: `ci-ok` is a required check and a filtered PR would never report it.
-    # Keep this list identical in ci.yml and fuzz-smoke.yml.
-    paths:
-      - "**"
-      - "!docs/**"
-      - "docs/CLI.md"
-      - "docs/PRD.md"
-      - "docs/deploy/service.md"
-      - "docs/design/architecture.md"
-      - "docs/design/protocol.md"
-      - "docs/man/**"
-      - "!PLAN.md"
-      - "!RELEASE-NOTES.md"
-      - "!CLAUDE.md"
-      - "!scripts/README.md"
-      - "!scripts/stopwatch/README.md"
-      - "!fuzz/README.md"
+  schedule:
+    - cron: "31 17 * * *"
   pull_request:
   workflow_dispatch:
 
@@ -66,7 +46,31 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changed:
+    name: changed since the last smoked commit
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.cmp.outputs.run }}
+    steps:
+      - id: cmp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          last=$(gh api "repos/${{ github.repository }}/actions/workflows/fuzz-smoke.yml/runs?event=schedule&status=success&per_page=1" \
+            -q '.workflow_runs[0].head_sha // ""')
+          if [ "$last" = "${{ github.sha }}" ]; then
+            echo "main is still $last, smoked by the last successful nightly; skipping"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   smoke:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     name: fuzz-smoke
     runs-on: ubuntu-24.04
     steps:

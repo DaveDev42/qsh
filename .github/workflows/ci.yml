@@ -36,7 +36,7 @@ on:
     # docs/design/architecture.md, docs/design/protocol.md, docs/man/, README.md) are
     # re-included below, so a contract-doc drift still goes red. pull_request is not
     # filtered: `ci-ok` is a required check and a filtered PR would never report it.
-    # Keep this list identical in ci.yml and fuzz-smoke.yml.
+    # fuzz-smoke.yml no longer runs on push (nightly + pull_request).
     paths:
       - "**"
       - "!docs/**"
@@ -54,9 +54,16 @@ on:
       - "!fuzz/README.md"
   pull_request:
   workflow_dispatch:
+  # The full OS matrix (2026-11-29): a push to main runs test and clippy on
+  # ubuntu-24.04 only; pull requests, dispatch and this nightly run every leg
+  # (Linux x64/arm64, macOS, Windows, plus acceptance-macos). The nightly skips
+  # itself when main is still the commit its last successful run tested.
+  schedule:
+    - cron: "13 17 * * *"
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # The event is in the key so a push and the nightly on main never cancel each other.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -80,8 +87,46 @@ env:
   QSH_BUILD_COMMIT: ${{ github.sha }}
 
 jobs:
+  # Decides whether this run tests anything and which OS legs it runs.
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      test_os: ${{ steps.plan.outputs.test_os }}
+      clippy_os: ${{ steps.plan.outputs.clippy_os }}
+      full: ${{ steps.plan.outputs.full }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            last=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?event=schedule&status=success&per_page=1" \
+              -q '.workflow_runs[0].head_sha // ""')
+            if [ "$last" = "${{ github.sha }}" ]; then
+              echo "main is still $last, tested by the last successful nightly; skipping"
+              run=false
+            fi
+          fi
+          if [ "${{ github.event_name }}" = "push" ]; then
+            full=false
+            test_os='["ubuntu-24.04"]'
+            clippy_os='["ubuntu-24.04"]'
+          else
+            full=true
+            test_os='["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-latest"]'
+            clippy_os='["ubuntu-24.04","windows-latest"]'
+          fi
+          { echo "run=$run"; echo "full=$full"; echo "test_os=$test_os"; echo "clippy_os=$clippy_os"; } >> "$GITHUB_OUTPUT"
+
   fmt:
     name: fmt
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -93,10 +138,12 @@ jobs:
 
   clippy:
     name: clippy (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: ${{ fromJSON(needs.plan.outputs.clippy_os) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -112,6 +159,8 @@ jobs:
   # aarch64 musl shares the same libc definitions.
   clippy-musl:
     name: clippy (x86_64-unknown-linux-musl)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -124,10 +173,12 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-latest]
+        os: ${{ fromJSON(needs.plan.outputs.test_os) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -193,6 +244,8 @@ jobs:
   # what certifies the milestone, and the milestone close commit records where that was run.
   acceptance:
     name: acceptance (interactive shells)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -350,6 +403,8 @@ jobs:
   # required is a repository-setting call.
   acceptance-macos:
     name: acceptance (predict, macOS)
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.full == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -365,16 +420,22 @@ jobs:
 
   arch:
     name: arch-lint
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Short job: keep the registry, not target/ (588 MB for a one-minute build).
+          cache-targets: false
       - run: cargo run -p xtask -- arch
 
   deny:
     name: deny
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -385,6 +446,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-targets: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
@@ -404,12 +466,17 @@ jobs:
   # are `publish = false`.
   publish-dry-run:
     name: publish dry-run
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Trades a few build minutes for cache space: this job's target/ was the
+          # largest entry (943 MB on 2026-11-29) for a job that does not gate tests.
+          cache-targets: false
       # The dry-run itself does NOT pin which crates may publish: opening
       # `qsh-testkit` would just add it to the batch and still pass, because
       # the batch resolves its `qsh-core` dep against its own temporary
@@ -442,8 +509,8 @@ jobs:
   # Single required check for branch protection: green iff every job above is.
   ci-ok:
     name: ci-ok
-    if: always()
-    needs: [fmt, clippy, clippy-musl, test, acceptance, arch, deny, publish-dry-run]
+    if: always() && needs.plan.outputs.run == 'true'
+    needs: [plan, fmt, clippy, clippy-musl, test, acceptance, arch, deny, publish-dry-run]
     runs-on: ubuntu-24.04
     steps:
       - name: Verify all jobs succeeded
