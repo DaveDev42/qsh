@@ -29,6 +29,29 @@ name: fuzz-smoke
 on:
   push:
     branches: [main]
+    # Pushes that touch only prose no test reads (ADRs, PLAN, ROADMAP, campaigns,
+    # RELEASE-NOTES, the testing/threat-model notes) skip this workflow: 78 of the 165
+    # pushes to main in 2026-10-30..11-29 were that and ran the full set for nothing.
+    # The docs that tests do read (docs/CLI.md, docs/PRD.md, docs/deploy/service.md,
+    # docs/design/architecture.md, docs/design/protocol.md, docs/man/, README.md) are
+    # re-included below, so a contract-doc drift still goes red. pull_request is not
+    # filtered: `ci-ok` is a required check and a filtered PR would never report it.
+    # Keep this list identical in ci.yml and fuzz-smoke.yml.
+    paths:
+      - "**"
+      - "!docs/**"
+      - "docs/CLI.md"
+      - "docs/PRD.md"
+      - "docs/deploy/service.md"
+      - "docs/design/architecture.md"
+      - "docs/design/protocol.md"
+      - "docs/man/**"
+      - "!PLAN.md"
+      - "!RELEASE-NOTES.md"
+      - "!CLAUDE.md"
+      - "!scripts/README.md"
+      - "!scripts/stopwatch/README.md"
+      - "!fuzz/README.md"
   pull_request:
   workflow_dispatch:
 
@@ -62,6 +85,7 @@ jobs:
         with:
           toolchain: nightly-2026-11-03
           cache-directories: fuzz/target
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       # `fuzz/Cargo.lock` is its own lock; the workspace-root `deny` job
       # (`ci.yml`) never points at it, so advisories in this graph went
       # unscanned by CI until this step. Advisories only: licenses and

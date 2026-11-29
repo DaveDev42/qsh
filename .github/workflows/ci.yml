@@ -29,6 +29,29 @@ name: CI
 on:
   push:
     branches: [main]
+    # Pushes that touch only prose no test reads (ADRs, PLAN, ROADMAP, campaigns,
+    # RELEASE-NOTES, the testing/threat-model notes) skip this workflow: 78 of the 165
+    # pushes to main in 2026-10-30..11-29 were that and ran the full set for nothing.
+    # The docs that tests do read (docs/CLI.md, docs/PRD.md, docs/deploy/service.md,
+    # docs/design/architecture.md, docs/design/protocol.md, docs/man/, README.md) are
+    # re-included below, so a contract-doc drift still goes red. pull_request is not
+    # filtered: `ci-ok` is a required check and a filtered PR would never report it.
+    # Keep this list identical in ci.yml and fuzz-smoke.yml.
+    paths:
+      - "**"
+      - "!docs/**"
+      - "docs/CLI.md"
+      - "docs/PRD.md"
+      - "docs/deploy/service.md"
+      - "docs/design/architecture.md"
+      - "docs/design/protocol.md"
+      - "docs/man/**"
+      - "!PLAN.md"
+      - "!RELEASE-NOTES.md"
+      - "!CLAUDE.md"
+      - "!scripts/README.md"
+      - "!scripts/stopwatch/README.md"
+      - "!fuzz/README.md"
   pull_request:
   workflow_dispatch:
 
@@ -43,6 +66,10 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: short
+  # Line tables only (file:line in panics and backtraces, no variable/type info):
+  # full dev debuginfo made each test binary ~200 MB and every rust-cache entry
+  # ~1 GB, which kept the repo's caches at GitHub's 10 GB cap (2026-11-29).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # `VersionData.build.commit` (`docs/CLI.md` §6.10, M7 plan Step 1 (004ebd2)):
   # compiled in via `option_env!`, so every job that builds or tests the
   # workspace needs it in `env`, not just the ones that ship a binary —
@@ -74,6 +101,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   # The release builds static musl binaries, and some libc items are
@@ -89,6 +118,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           target: x86_64-unknown-linux-musl
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo clippy -p qsh-cli --target x86_64-unknown-linux-musl -- -D warnings
 
@@ -102,6 +132,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -165,6 +197,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -320,6 +354,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -333,6 +369,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo run -p xtask -- arch
 
   deny:
@@ -345,6 +383,8 @@ jobs:
       # the container had no matching musl toolchain). Same toolchain setup
       # as every other job here + a prebuilt cargo-deny binary instead.
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
@@ -368,6 +408,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       # The dry-run itself does NOT pin which crates may publish: opening
       # `qsh-testkit` would just add it to the batch and still pass, because
       # the batch resolves its `qsh-core` dep against its own temporary

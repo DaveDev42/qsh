@@ -48,6 +48,10 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: short
+  # Line tables only (file:line in panics and backtraces, no variable/type info):
+  # full dev debuginfo made each test binary ~200 MB and every rust-cache entry
+  # ~1 GB, which kept the repo's caches at GitHub's 10 GB cap (2026-11-29).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   blackout:
@@ -65,6 +69,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest

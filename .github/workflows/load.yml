@@ -24,14 +24,15 @@ name: load
 # triaged normal flakiness yet" situation that justified `fuzz-smoke.yml`'s
 # soft landing. Red here is meant to be looked at.
 #
-# No `pull_request` trigger and no nightly schedule — `push` (main) and
-# `workflow_dispatch` only, so this runs after a merge and on demand, never
-# gating a PR. There is no trend-storage backend for this data yet, so a
-# schedule would only add noise.
+# No `pull_request` trigger: it never gates a PR. Nightly and on dispatch
+# (2026-11-29, runner-time diet): it used to run on every push to main, about
+# 1,100 runner-minutes a month, mostly on pushes that changed nothing it
+# measures. The nightly run skips itself when main's HEAD is the commit the
+# last successful run measured, so a quiet day costs one short gate job.
 
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "47 18 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -45,8 +46,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changed:
+    name: changed since the last measured commit
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.cmp.outputs.run }}
+    steps:
+      - id: cmp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          last=$(gh api "repos/${{ github.repository }}/actions/workflows/load.yml/runs?branch=main&status=success&per_page=1" \
+            -q '.workflow_runs[0].head_sha // ""')
+          if [ "$last" = "${{ github.sha }}" ]; then
+            echo "main is still $last, measured by the last successful run; skipping"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   adversarial-load:
     name: adversarial-load
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-24.04
     # Budget: the per-scenario budgets summed to ~155s
     # (worst case, ceiling per scenario) for the original 5-scenario shape.
@@ -77,6 +102,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -143,4 +170,5 @@ jobs:
         with:
           name: soak-csv
           path: ${{ runner.temp }}/soak.csv
+          retention-days: 14
           if-no-files-found: warn

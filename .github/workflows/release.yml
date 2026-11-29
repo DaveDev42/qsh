@@ -116,6 +116,8 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           target: ${{ matrix.target }}
+          # A tag's cache is scoped to that tag and never restored again: 1.7 GB per release for nothing.
+          cache: false
       # The functional smoke below is a nextest run, same entry point as
       # every other test in this repo (`CLAUDE.md`'s command set, and
       # `docs/design/testing.md`'s "cargo-nextest 필수" rule). Installed
@@ -513,6 +515,8 @@ jobs:
         with:
           name: ${{ env.ASSET }}
           path: ${{ env.ASSET }}
+          # Only the release job of this same run reads it; the release assets are the record.
+          retention-days: 7
           # Default is a warning, which would ship a release quietly missing
           # a platform. A packaging step that produced nothing is a failure.
           if-no-files-found: error
@@ -524,6 +528,7 @@ jobs:
         with:
           name: install.ps1
           path: ${{ runner.temp }}/assets/install.ps1
+          retention-days: 7
           if-no-files-found: error
 
       # `security delete-keychain` also drops the entry from the user
