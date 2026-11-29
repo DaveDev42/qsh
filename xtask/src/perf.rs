@@ -3,7 +3,8 @@
 //! Inputs are the history file (`perf.jsonl`, one JSON point per line) and
 //! the point for this run (a file holding one JSON point). The judge
 //! compares the point against the median of the last [`BASELINE_POINTS`]
-//! non-injected points already in the history, appends the point, trims the
+//! non-injected points already in the history that ran on a comparable
+//! runner (see [`RUNNER_CLASS_BAND`]), appends the point, trims the
 //! history to [`RETENTION_POINTS`] lines, rewrites the file, and prints one
 //! verdict line. Exit 0 is green (or "recorded, not judged"), exit 1 is red.
 //! The point is recorded even when the verdict is red.
@@ -26,6 +27,17 @@ pub const BASELINE_POINTS: usize = 7;
 pub const THROUGHPUT_FLOOR: f64 = 0.80;
 /// Echo p95 at or above this multiple of the median is red.
 pub const ECHO_CEILING: f64 = 1.50;
+
+/// A history point is in the current point's baseline only when its raw quinn
+/// throughput is within this fraction of the current point's. GitHub's hosted
+/// `ubuntu-24.04` pool hands out several machine classes; from 2026-10 on the
+/// raw quinn figure clustered at about 42, 77, 116 and 132 MB/s, and the 100 MB
+/// `cat` ratio of one commit (a74baa82) read 0.39-0.42 on the ~42 class and
+/// 0.19-0.20 on the ~116 class. A median over mixed classes made 23 of the 28
+/// November nightlies red with no code change. Raw quinn measures the runner,
+/// not qsh, so it is the class key; a class with fewer than
+/// [`BASELINE_POINTS`] points is recorded without a verdict.
+pub const RUNNER_CLASS_BAND: f64 = 0.10;
 
 /// The session 100 MB `cat` ratio (emulator on over off, ADR-0052 decision 18
 /// item 11) at or below this fraction of the median of the last
@@ -81,7 +93,7 @@ impl fmt::Display for Verdict {
         match self {
             Verdict::Recorded { baseline_points } => write!(
                 f,
-                "perf-judge: RECORDED (baseline {baseline_points}/{BASELINE_POINTS} non-injected points, no verdict)"
+                "perf-judge: RECORDED (baseline {baseline_points}/{BASELINE_POINTS} non-injected points on this runner class, no verdict)"
             ),
             Verdict::Green {
                 throughput_ratio,
@@ -135,7 +147,7 @@ fn judge_screen_ratio(history: &[Point], point: &Point) -> Option<String> {
     let baseline: Vec<f64> = history
         .iter()
         .rev()
-        .filter(|p| !p.injected)
+        .filter(|p| comparable(p, point))
         .filter_map(|p| p.screen_cat_ratio)
         .take(BASELINE_POINTS)
         .collect();
@@ -152,11 +164,22 @@ fn judge_screen_ratio(history: &[Point], point: &Point) -> Option<String> {
     })
 }
 
+/// Non-injected and on the same runner class as `point`.
+fn comparable(p: &Point, point: &Point) -> bool {
+    if p.injected {
+        return false;
+    }
+    if point.raw_quinn_mbps <= 0.0 {
+        return true;
+    }
+    (p.raw_quinn_mbps - point.raw_quinn_mbps).abs() <= point.raw_quinn_mbps * RUNNER_CLASS_BAND
+}
+
 fn judge_trend(history: &[Point], point: &Point) -> Verdict {
     let baseline: Vec<&Point> = history
         .iter()
         .rev()
-        .filter(|p| !p.injected)
+        .filter(|p| comparable(p, point))
         .take(BASELINE_POINTS)
         .collect();
     if baseline.len() < BASELINE_POINTS {
@@ -386,6 +409,51 @@ mod tests {
         assert!(!judge(&history, &with_ratio(point(100.0, 2.0, false), 0.01)).is_red());
         history.push(with_ratio(point(100.0, 2.0, false), 0.5));
         assert!(judge(&history, &with_ratio(point(100.0, 2.0, false), 0.01)).is_red());
+    }
+
+    fn on_class(mut p: Point, raw_quinn: f64) -> Point {
+        p.raw_quinn_mbps = raw_quinn;
+        p
+    }
+
+    #[test]
+    fn perf_judge_compares_only_points_from_the_same_runner_class() {
+        // The 2026-11 shape: seven slow-class points (raw quinn ~42) at ratio 0.41 and
+        // throughput 38, then a fast-class point (~116) at ratio 0.19 and throughput 110.
+        let slow: Vec<Point> = (0..7)
+            .map(|_| with_ratio(on_class(point(38.0, 5.6, false), 42.0), 0.41))
+            .collect();
+        let fast = with_ratio(on_class(point(110.0, 2.1, false), 116.0), 0.19);
+        // No fast-class baseline yet: recorded, not red.
+        assert_eq!(
+            judge(&slow, &fast),
+            Verdict::Recorded { baseline_points: 0 }
+        );
+        // Interleaved classes: each point is judged against its own class only.
+        let mut mixed = Vec::new();
+        for _ in 0..7 {
+            mixed.push(with_ratio(on_class(point(38.0, 5.6, false), 42.0), 0.41));
+            mixed.push(with_ratio(on_class(point(110.0, 2.1, false), 116.0), 0.19));
+        }
+        assert!(!judge(&mixed, &fast).is_red());
+        assert!(
+            !judge(
+                &mixed,
+                &with_ratio(on_class(point(38.0, 5.6, false), 43.0), 0.40)
+            )
+            .is_red()
+        );
+        // A real drop inside a class is still red.
+        let v = judge(
+            &mixed,
+            &with_ratio(on_class(point(110.0, 2.1, false), 116.0), 0.10),
+        );
+        assert!(v.is_red() && v.to_string().contains("100 MB cat"), "{v}");
+        let v = judge(
+            &mixed,
+            &with_ratio(on_class(point(80.0, 2.1, false), 116.0), 0.19),
+        );
+        assert!(v.is_red() && v.to_string().contains("throughput"), "{v}");
     }
 
     #[test]
