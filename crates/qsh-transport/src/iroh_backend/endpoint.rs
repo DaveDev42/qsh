@@ -555,8 +555,9 @@ fn setup_err(what: &str, err: &dyn std::error::Error) -> SetupError {
 
 /// The connection-level transport settings qsh sets on its QUIC connections,
 /// applied to the iroh connection too: stream table, flow-control windows,
-/// send fairness and the datagram buffers (`docs/design/protocol.md` §12),
-/// and the 45 s idle timeout the QUIC backend uses. The keep-alive interval
+/// the datagram buffers (`docs/design/protocol.md` §12) and the 45 s idle
+/// timeout the QUIC backend uses. Send fairness is not set here: iroh 1.5
+/// always round-robins streams of one priority and deprecated the switch. The keep-alive interval
 /// stays iroh's 5 s: it is shorter than the QUIC backend's 15 s, so it keeps
 /// a relay path and a NAT binding at least as alive, and iroh warns against
 /// raising it (its multipath keeps a per-path heartbeat of its own). The
@@ -567,7 +568,6 @@ fn transport_config() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .max_idle_timeout(Some(idle))
         .max_concurrent_bidi_streams(VarInt::from_u32(MAX_CONCURRENT_BIDI_STREAMS))
-        .send_fairness(true)
         .datagram_receive_buffer_size(Some(DATAGRAM_RECEIVE_BUFFER_SIZE))
         .datagram_send_buffer_size(DATAGRAM_SEND_BUFFER_SIZE)
         .stream_receive_window(VarInt::from_u32(TUNNEL_STREAM_RECEIVE_WINDOW))
