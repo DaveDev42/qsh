@@ -506,6 +506,38 @@ jobs:
           done
       - run: cargo publish --dry-run --workspace
 
+  # rust-cache keys end in a hash of Cargo.lock and the toolchain, so every lock
+  # change starts a full new set of entries while the old set stays until GitHub
+  # evicts it. On 2026-11-30 one curve25519-dalek bump took the repo from 6.4 GB
+  # to 10.2 GB, past the 10 GB cap. After a main run, keep only the newest entry
+  # per job prefix (the key minus its last hash), across every workflow's caches.
+  prune-caches:
+    name: prune superseded caches
+    needs: [plan, fmt, clippy, clippy-musl, test, acceptance, arch, deny, publish-dry-run]
+    if: always() && needs.plan.outputs.run == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${{ github.repository }}/actions/caches?ref=refs/heads/main&per_page=100&sort=created_at&direction=desc" \
+            -q '.actions_caches[] | "\(.id) \(.key)"' > caches.txt
+          declare -A seen
+          deleted=0
+          while read -r id key; do
+            prefix=${key%-*}
+            if [ -n "${seen[$prefix]:-}" ]; then
+              gh api -X DELETE "repos/${{ github.repository }}/actions/caches/$id" > /dev/null && deleted=$((deleted+1))
+              echo "deleted $key"
+            else
+              seen[$prefix]=1
+            fi
+          done < caches.txt
+          echo "deleted $deleted superseded cache entries"
+
   # Single required check for branch protection: green iff every job above is.
   ci-ok:
     name: ci-ok
