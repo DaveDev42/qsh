@@ -9,7 +9,10 @@ it with that tag's name.
 The GitHub Release page for a tag carries the commit list; this file
 carries the parts that do not change commit to commit.
 
-## `<tag>`
+## `v0.9.4`
+
+A patch release for macOS hosts that run `qsh serve` as a LaunchAgent. No
+contract change.
 
 ### Changes
 
@@ -27,6 +30,8 @@ Whether macOS keeps the answer across the next upgrade. Apple's TN3179 says
 Local Network privacy tracks a program by its code signature but also
 uses the main executable's UUID, which changes with every build. Only the
 upgrade after this one will show which wins.
+
+Everything `v0.9.3` lists is still unproven too.
 
 ## `v0.9.3`
 
