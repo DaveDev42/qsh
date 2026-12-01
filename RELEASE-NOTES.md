@@ -9,6 +9,39 @@ it with that tag's name.
 The GitHub Release page for a tag carries the commit list; this file
 carries the parts that do not change commit to commit.
 
+## `v0.9.3`
+
+A patch release that fixes a `qsh serve` that stopped answering over the
+relay and never came back. No contract change.
+
+### Changes
+
+- `iroh` and `iroh-relay` are now 1.5.0. In 1.4.1, while the relay actor
+  was stuck dialing a relay that never answered, it stopped reading its
+  inbox. On a network whose NAT maps each destination to a different
+  address, iroh reports a network change about every 20 seconds, and those
+  messages filled the actor's channel (the log repeats `dropping message
+  for relay actor, channel is full`). From then on, connections reached the
+  daemon over the relay but their handshakes timed out. In the field, one
+  `qsh serve` on an office peer stayed in that state for 13 hours, until it
+  was restarted. iroh 1.5.0 serves the inbox while it dials and has a
+  regression test for this case. Outbound connections from the same
+  machine (`qsh tunnel open`, the supervised links) were not affected.
+- `curve25519-dalek` is now 5.1.0 (RUSTSEC-2026-0620).
+
+### Unchanged
+
+- The `qsh.cli/v1` contract, the wire format and every file format load as
+  before. No config key is added or removed.
+- Send fairness on iroh connections: iroh 1.5.0 always round-robins
+  streams of one priority and deprecated the switch qsh used to turn it on.
+
+### What is still unproven
+
+Everything `v0.9.2` lists, plus this: the fix comes from iroh's own test.
+The 13-hour failure has not been reproduced against a qsh daemon, so only
+a long run on the affected network will show it is gone.
+
 ## `v0.9.2`
 
 A patch release that lets client connections reach a peer behind a
