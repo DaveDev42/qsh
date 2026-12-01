@@ -9,6 +9,25 @@ it with that tag's name.
 The GitHub Release page for a tag carries the commit list; this file
 carries the parts that do not change commit to commit.
 
+## `<tag>`
+
+### Changes
+
+- The macOS binary now embeds an `Info.plist` with the bundle identifier
+  `io.qsh.qsh` and a Local Network usage string, and the release signs it
+  under that identifier instead of `qsh`. Until now it was a bare binary
+  with nothing to identify it from one release to the next, so macOS asked
+  for Local Network access again after every upgrade of a `qsh serve`
+  LaunchAgent. The first release with the plist is still a new program to
+  macOS and asks once more.
+
+### What is still unproven
+
+Whether macOS keeps the answer across the next upgrade. Apple's TN3179 says
+Local Network privacy tracks a program by its code signature but also
+uses the main executable's UUID, which changes with every build. Only the
+upgrade after this one will show which wins.
+
 ## `v0.9.3`
 
 A patch release that fixes a `qsh serve` that stopped answering over the

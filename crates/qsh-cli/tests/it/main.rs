@@ -31,6 +31,8 @@ mod init_trust;
 mod jsonl_purity;
 mod jump_surface;
 mod lifecycle_lines;
+#[cfg(target_os = "macos")]
+mod macos_info_plist;
 mod predict_accept;
 mod release_smoke;
 mod remote_install;

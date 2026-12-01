@@ -260,7 +260,12 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
+          # The identifier is the embedded Info.plist's CFBundleIdentifier
+          # (crates/qsh-cli/build.rs). Named here as well so a binary that
+          # lost its plist fails the verify step below instead of shipping
+          # as `qsh` again.
           codesign --force --options runtime --timestamp \
+            --identifier io.qsh.qsh \
             --keychain "$KEYCHAIN" --sign "$IDENTITY" \
             "target/${TARGET}/release/qsh"
 
@@ -285,6 +290,13 @@ jobs:
             "$bin"
           if ! codesign -dv --verbose=4 "$bin" 2>&1 | grep -q 'flags=.*runtime'; then
             echo "::error title=Hardened runtime::the signature does not carry the runtime flag"
+            exit 1
+          fi
+          # A stable bundle identifier and a bound Info.plist are what let
+          # macOS keep the Local Network answer across releases (TN3179).
+          info="$(codesign -dv --verbose=4 "$bin" 2>&1)"
+          if ! grep -qx 'Identifier=io.qsh.qsh' <<<"$info" || ! grep -q '^Info.plist entries=' <<<"$info"; then
+            echo "::error title=Info.plist::the binary is not signed as io.qsh.qsh with a bound Info.plist"
             exit 1
           fi
 
