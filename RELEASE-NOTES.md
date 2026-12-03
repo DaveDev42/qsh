@@ -9,6 +9,45 @@ it with that tag's name.
 The GitHub Release page for a tag carries the commit list; this file
 carries the parts that do not change commit to commit.
 
+## `v0.10.0`
+
+One `qsh tunnel open` can now carry several forwards over one connection
+(ADR-0070). The `qsh.cli/v1` contract grows additively; a call with one
+forward prints the same bytes as before.
+
+### Changes
+
+- `--local`, `--remote` and `--dynamic` repeat and mix in one call, up to
+  32 forwards, opened in command-line order over a single connection. A
+  machine that held one process per forward to the same peer can hold one
+  process, one connection and one relay home link instead.
+- A call with two or more forwards reports the new op `tunnel.open_many`,
+  whose `data.forwards[]` holds one result per forward. A call with one
+  forward still reports `tunnel.open` or `tunnel.dynamic`.
+- By default the call is all or nothing: if any forward fails to open, the
+  ones already open are closed and the call fails with that forward's
+  error, its position in `details.forward_index`. `--allow-partial` keeps
+  the forwards that opened and reports the failures as elements.
+- Under `--supervise` one supervisor redials for the whole call and
+  re-issues each `-R` on the new connection. A `-R` the host refuses on
+  re-issue ends alone; the others keep running. Supervise and lifecycle
+  lines on stderr gain an optional `forward_index` on multi-forward calls.
+- Each forward is authorized and audited on its own, exactly as a separate
+  call would be. Wire format and capabilities are unchanged, so older hosts
+  serve these calls as they are.
+
+### What is still unproven
+
+- Whether one combined call comes back from sleep with a single reconnect
+  on a real machine behind a corporate VPN (the `office` campaign).
+- The four-forward echo acceptance test measured 6.6 ms locally but
+  11.1 ms once on a CI runner against its 10 ms budget, then passed on a
+  rerun. It runs four floods and both ends on one small runner; whether
+  the miss was CPU contention or scheduling between forwards is not yet
+  separated.
+
+Everything `v0.9.4` lists is still unproven too.
+
 ## `v0.9.4`
 
 A patch release for macOS hosts that run `qsh serve` as a LaunchAgent. No
