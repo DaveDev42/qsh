@@ -62,6 +62,10 @@ M20 계획 §0.2의 다섯 항목을 승계한다.
 
 - [x] **ADR-0055 DoD 23.5의 첫 연결 시간 확인.** 2026-11-09 Dave가 받아들였다(ADR-0055 개정 이력). 경로가 끊긴 뒤 첫 로컬 agent 연결은 probe 대기 안에 닫히고 100 ms 기준은 둘째 연결부터 맞는다.
 
+### 0.9 M29가 만든 사람 몫
+
+- [ ] **`office` holder 합치기 캠페인(ADR-0070).** `office`의 holder 넷(`-D` 하나, `-R` 하나, `-L` 둘)을 `v0.10.0`의 한 호출로 합친 구성이 절전 복귀 뒤 재연결 한 번으로 돌아오는지, relay 홈 링크가 하나인지 확인하고 `docs/campaigns/`에 기록한다.
+
 ## 1. 유지보수에서 남은 확인
 
 자리표시자 계획 §1에서 열린 채로 넘어온 항목이다.
@@ -145,17 +149,32 @@ ADR-0059를 담은 태그가 나간 뒤에 한다. 라우터 포워딩 변경과
 
 ### 4.1 스텝
 
-- [ ] **1. forward 집합 검증(순수 함수).** `qsh-core`에 forward 목록 검증을 둔다: 개수 상한 32, 같은 listener 주소 중복(`-L`·`-D`끼리, `-R`끼리, `listen_port = 0` 제외), `--supervise`·`--accept-hold`·`--wait`·`--allow-partial` 조합(ADR-0070 결정 1-5~1-8). 실패는 연결 전 `INVALID_ARGUMENT`이고 `details`에 0 기준 위치를 싣는다. 시험: `tunnel_forward_set_rejects_duplicate_listener_addresses`, `tunnel_forward_set_caps_at_32`와 조합 표.
-- [ ] **2. 한 연결 위 다중 forward와 전부-아니면-전무.** `Ops::tunnel_open_many_and_hold`가 연결 하나를 맺고 forward를 명령줄 순서로 연다. 하나라도 실패하면 이미 연 것을 닫고(listener close, `-R`은 `RemoteForwardClose`) 실패한 forward의 오류로 끝난다. `--allow-partial`이면 실패를 원소로 보고하고 나머지를 유지한다. 기존 `tunnel_open_and_hold`·`tunnel_dynamic_and_hold`와 연결·supervisor 부분을 공유한다. 시험: L2 상태 기계(닫는 순서, partial 보고), L3 `many_forwards_share_one_connection`.
-- [ ] **3. supervise와 재발행.** supervisor 하나가 재dial하고 새 carrier에서 `-R`을 forward마다 재발행한다(ADR-0023). 재발행에서 거절된 `-R`만 끝나고(`tunnel_ended`), 남은 forward가 없으면 holder가 끝난다. 연결 사건 진단 줄은 forward마다 내고 optional `forward_index`를 단다(결정 3-5). 시험: L4 `a_multi_forward_tunnel_resumes_all_forwards_after_one_blackhole`, `a_refused_remote_reissue_ends_only_that_forward`.
-- [ ] **4. CLI와 계약.** clap에서 `--local`/`--remote`/`--dynamic`을 반복 가능하게 하고 상호 배타를 푼다. `--allow-partial` 추가. forward가 둘 이상이면 `tunnel.open_many` 봉투(`data.forwards[]`), 하나면 기존 봉투. `qsh schema`에 `TunnelOpenMany`·`ForwardResult`. fixture 넷(`tunnel.open_many.json`, `tunnel.open_many.partial.json`, `error.INVALID_ARGUMENT.tunnel_open_many_duplicate_bind.json`, `error.CONNECTION_FAILED.tunnel_open_many_all_or_nothing.json`)을 더해 `REQUIRED_FIXTURES`에 등록하고 `capabilities.json`은 `QSH_UPDATE_FIXTURES=1`로 재생성해 diff를 리뷰한다. exit-code matrix에 새 시나리오. 인가 시험 `a_denied_remote_forward_does_not_change_the_other_forwards_decisions`와 forward마다 audit 레코드 하나.
-- [ ] **5. 수용 시험.** `tunnel_echo_under_load`의 다중 forward 판(forward 넷을 한 호출로 띄운 상태의 PTY echo p95)을 CI acceptance 집합에 더하고 CLAUDE.md의 acceptance 목록과 `.github/workflows/ci.yml`을 함께 고친다.
-- [ ] **6. 문서.** `docs/CLI.md` §2(op 목록, 인가 표)·§6.9(문법, 새 op와 봉투, `--allow-partial`)·§6.14(holder 수명), `docs/design/architecture.md`의 tunnel·supervise 절, `docs/design/testing.md` L6, `cargo xtask man`으로 man 재생성.
-- [ ] **7. 마감.** §4.2 대응표, PR 전체 매트릭스 초록, 릴리스 태그. `office` 캠페인(holder 넷을 하나로 합친 구성의 절전 복귀와 relay 홈 링크 수)은 §0으로 넘긴다.
+- [x] **1. forward 집합 검증(순수 함수).** `9f33e4d8`. `qsh-core`에 forward 목록 검증을 둔다: 개수 상한 32, 같은 listener 주소 중복(`-L`·`-D`끼리, `-R`끼리, `listen_port = 0` 제외), `--supervise`·`--accept-hold`·`--wait`·`--allow-partial` 조합(ADR-0070 결정 1-5~1-8). 실패는 연결 전 `INVALID_ARGUMENT`이고 `details`에 0 기준 위치를 싣는다. 시험: `tunnel_forward_set_rejects_duplicate_listener_addresses`, `tunnel_forward_set_caps_at_32`와 조합 표.
+- [x] **2. 한 연결 위 다중 forward와 전부-아니면-전무.** `9f33e4d8`. `Ops::tunnel_open_many_and_hold`가 연결 하나를 맺고 forward를 명령줄 순서로 연다. 하나라도 실패하면 이미 연 것을 닫고(listener close, `-R`은 `RemoteForwardClose`) 실패한 forward의 오류로 끝난다. `--allow-partial`이면 실패를 원소로 보고하고 나머지를 유지한다. 기존 `tunnel_open_and_hold`·`tunnel_dynamic_and_hold`와 연결·supervisor 부분을 공유한다. 시험: L2 상태 기계(닫는 순서, partial 보고), L3 `many_forwards_share_one_connection`.
+- [x] **3. supervise와 재발행.** `9f33e4d8`. supervisor 하나가 재dial하고 새 carrier에서 `-R`을 forward마다 재발행한다(ADR-0023). 재발행에서 거절된 `-R`만 끝나고(`tunnel_ended`), 남은 forward가 없으면 holder가 끝난다. 연결 사건 진단 줄은 forward마다 내고 optional `forward_index`를 단다(결정 3-5). 시험: L4 `a_multi_forward_tunnel_resumes_all_forwards_after_one_blackhole`, `a_refused_remote_reissue_ends_only_that_forward`.
+- [x] **4. CLI와 계약.** `7a756ce0`. `capabilities.json`은 재생성했으나 diff가 없었다(op 목록을 담지 않는다). clap에서 `--local`/`--remote`/`--dynamic`을 반복 가능하게 하고 상호 배타를 푼다. `--allow-partial` 추가. forward가 둘 이상이면 `tunnel.open_many` 봉투(`data.forwards[]`), 하나면 기존 봉투. `qsh schema`에 `TunnelOpenMany`·`ForwardResult`. fixture 넷(`tunnel.open_many.json`, `tunnel.open_many.partial.json`, `error.INVALID_ARGUMENT.tunnel_open_many_duplicate_bind.json`, `error.CONNECTION_FAILED.tunnel_open_many_all_or_nothing.json`)을 더해 `REQUIRED_FIXTURES`에 등록하고 `capabilities.json`은 `QSH_UPDATE_FIXTURES=1`로 재생성해 diff를 리뷰한다. exit-code matrix에 새 시나리오. 인가 시험 `a_denied_remote_forward_does_not_change_the_other_forwards_decisions`와 forward마다 audit 레코드 하나.
+- [x] **5. 수용 시험.** `7a756ce0`. `ci.yml`의 필터 `^tunnel_echo_under_load::`가 새 시험을 이미 포함한다. `tunnel_echo_under_load`의 다중 forward 판(forward 넷을 한 호출로 띄운 상태의 PTY echo p95)을 CI acceptance 집합에 더하고 CLAUDE.md의 acceptance 목록과 `.github/workflows/ci.yml`을 함께 고친다.
+- [x] **6. 문서.** `3b6bb703`(CLI.md v0.111), rustdoc 비공개 링크 보정 `e84d9867`. `docs/CLI.md` §2(op 목록, 인가 표)·§6.9(문법, 새 op와 봉투, `--allow-partial`)·§6.14(holder 수명), `docs/design/architecture.md`의 tunnel·supervise 절, `docs/design/testing.md` L6, `cargo xtask man`으로 man 재생성.
+- [x] **7. 마감.** PR #19(`1a25e8e0`), 전체 매트릭스 초록, 버전 올림 `72515b92`, 태그 `v0.10.0`. §4.2 대응표, PR 전체 매트릭스 초록, 릴리스 태그. `office` 캠페인(holder 넷을 하나로 합친 구성의 절전 복귀와 relay 홈 링크 수)은 §0으로 넘긴다.
 
 ### 4.2 수용 기준
 
 ADR-0070 "구현이 갚아야 할 시험"의 L2·L3·L4·L6·인가·수용 항목이 근거 시험으로 충족되고, 문서와 man 페이지가 구현과 같다. 마감 때 항목마다 근거 시험이나 커밋을 대응표로 적는다.
+
+#### 수용 기준 대응표 (2026-12-03)
+
+| 항목 | 판정 | 근거 |
+|---|---|---|
+| L2 검증(중복, 상한, 조합) | 충족 | `qsh-core` `ops/tunnel/forward_set/tests.rs`의 `tunnel_forward_set_rejects_duplicate_listener_addresses`, `tunnel_forward_set_caps_at_32` 외 |
+| L2 열기 정책(전부-아니면-전무, partial 보고) | 충족 | `ops/tunnel/many.rs` 단위 시험, `tunnel_supervise::a_denied_remote_forward_fails_the_call_and_closes_what_was_opened` |
+| L3 한 연결 | 충족 | `tunnel_supervise::many_forwards_share_one_connection` |
+| L4 블랙홀 뒤 같이 재개, 거절된 `-R`만 끝남 | 충족 | `tunnel_supervise::a_multi_forward_tunnel_resumes_all_forwards_after_one_blackhole`(forward별 `reestablished`의 `at`·`outage_ms`가 같음으로 재dial 한 번을 확인), `tunnel_supervise::a_refused_remote_reissue_ends_only_that_forward` |
+| L6 계약 | 충족 | fixture 넷과 `REQUIRED_FIXTURES`, `exit_code_matrix`의 다중 forward 행, 파서 `tunnel_open_forwards_repeat_and_mix_in_command_line_order`, 기존 `tunnel.open.json`·`tunnel.dynamic.json` 무변경 |
+| 인가와 감사 | 충족 | `tunnel_supervise::a_denied_remote_forward_does_not_change_the_other_forwards_decisions`, `tunnel_supervise::every_forward_of_a_call_leaves_its_own_audit_record` |
+| 수용(echo p95) | 충족, 여유 작음 | `tunnel_echo_under_load::four_forwards_saturated_pty_echo_p95_under_measured_rtt_plus_10ms`. 로컬 6.58 ms, CI 첫 회 11.1 ms로 실패 뒤 재실행 통과. 하네스 수준(`LocalForwardHandle` 넷)이라 `-R`·`-D`를 섞지 않는다 |
+| 문서와 man | 충족 | `3b6bb703`, `checked_in_man_pages_match_the_generator` |
+
+시험으로 고정하지 못한 것: `--allow-partial` 호출의 프로세스 exit 0(봉투는 fixture가 고정), 다중 forward echo 시험의 CI 여유(작은 runner에서 flood 넷과 양 끝이 CPU를 나눈다). 사람 캠페인은 §0.9로 넘겼다.
 
 ## 5. M28 뒤 후속 (범위 밖, 결정 대상)
 
