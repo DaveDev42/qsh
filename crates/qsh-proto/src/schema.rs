@@ -17,7 +17,7 @@ use crate::types::{
     TrustAcceptData, TrustAddCaData, TrustAddData, TrustGrantData, TrustInviteData, TrustListData,
     TrustRemoveData, TrustRenameData, TrustSetIrohData, TrustSetJumpData, TrustSetRendezvousData,
     TrustSetRoleData, TrustSshPreviewData, TunnelCloseData, TunnelListData, TunnelOpenData,
-    VersionData,
+    TunnelOpenMany, VersionData,
 };
 
 /// Every `docs/CLI.md` §2.4 dotted command name [`cli_v1_data_schema`] has
@@ -75,6 +75,7 @@ pub const CLI_V1_SCHEMA_COMMANDS: &[&str] = &[
     "tunnel.dynamic",
     "tunnel.list",
     "tunnel.open",
+    "tunnel.open_many",
     "version.get",
 ];
 
@@ -139,6 +140,7 @@ pub fn cli_v1_data_schema(command: &str) -> Option<Schema> {
         "tunnel.dynamic" => schema_for!(DynamicTunnel),
         "tunnel.list" => schema_for!(TunnelListData),
         "tunnel.open" => schema_for!(TunnelOpenData),
+        "tunnel.open_many" => schema_for!(TunnelOpenMany),
         "version.get" => schema_for!(VersionData),
         _ => return None,
     })

@@ -1,7 +1,9 @@
 //! The supervisor of a `--supervise` tunnel (ADR-0023).
 //!
 //! One task per tunnel, living inside the process that opened it
-//! (decision 3). It owns the control stream of the current connection, a
+//! (decision 3). A `tunnel.open_many` call (ADR-0070) has one task for all
+//! of its forwards: they share the connection, so they are lost, re-dialed
+//! and re-established together. It owns the control stream of the current connection, a
 //! `PathWatch` over it, and the `watch` channel the `-L`/`-D` accept loops
 //! read their carrier from. It never touches the listener or the tunnel id.
 //!
@@ -50,23 +52,30 @@ use crate::tunnel::supervise::budget::Budget;
 use crate::tunnel::supervise::classify::{Disposition, Source, classify};
 
 mod remote;
-pub(super) use remote::{RemoteHandle, RemoteTunnel};
+pub(super) use remote::{RemoteHandle, RemoteSet};
 
 /// The channel ends a supervised forward is built around. Created before
-/// the listener so the accept loop can be handed its [`CarrierView`], and
-/// consumed by [`spawn`] once the forward's `tunnel_id` is known.
+/// the listeners so each accept loop can be handed its [`CarrierView`], and
+/// consumed by [`spawn`] once the forwards' `tunnel_id`s are known.
 pub(super) struct Wiring {
-    view: CarrierView,
+    /// The view every forward starts from; a forward's own view adds its
+    /// denial tag and accept-hold gate.
+    base: CarrierView,
     tx: watch::Sender<CarrierState>,
     watch: PathWatch,
-    denied_rx: mpsc::UnboundedReceiver<Arc<ForwardCarrier>>,
+    denied_tx: mpsc::UnboundedSender<(usize, Arc<ForwardCarrier>)>,
+    denied_rx: mpsc::UnboundedReceiver<(usize, Arc<ForwardCarrier>)>,
     initial: Arc<ForwardCarrier>,
-    /// The supervisor's end of the accept-hold gate, when there is one.
-    hold: Option<HoldSignal>,
+    /// `--accept-hold`: how long a connection that arrives while
+    /// disconnected may be kept.
+    accept_hold: Option<Duration>,
+    /// The supervisor's ends of the accept-hold gates, one per forward
+    /// (the cap of held connections is per forward, ADR-0070 decision 1-8).
+    holds: Vec<HoldSignal>,
 }
 
 impl Wiring {
-    /// Wire a supervised forward over `initial`, the carrier the first open
+    /// Wire supervised forwards over `initial`, the carrier the first open
     /// succeeded on. `accept_hold` is `--accept-hold` (decision 19): how
     /// long a connection that arrives while disconnected may be kept.
     pub(super) fn new(
@@ -80,25 +89,34 @@ impl Wiring {
         let (denied_tx, denied_rx) = mpsc::unbounded_channel();
         let hook_watch = watch.clone();
         let activity: ActivityHook = Arc::new(move || hook_watch.activity());
-        let mut view = CarrierView::watching(rx, Some(activity)).with_denied(denied_tx);
-        let hold = accept_hold.map(|window| {
-            let (gate, signal) = hold_gate(window);
-            view = view.clone().with_hold(gate);
-            signal
-        });
+        let base = CarrierView::watching(rx, Some(activity));
         Self {
-            view,
+            base,
             tx,
             watch,
+            denied_tx,
             denied_rx,
             initial,
-            hold,
+            accept_hold,
+            holds: Vec::new(),
         }
     }
 
-    /// The view to start the listener with.
-    pub(super) fn view(&self) -> CarrierView {
-        self.view.clone()
+    /// The view to start a single forward's listener with.
+    pub(super) fn view(&mut self) -> CarrierView {
+        self.view_for(0)
+    }
+
+    /// The view for the forward numbered `key`: its own denial tag and its
+    /// own accept-hold gate.
+    pub(super) fn view_for(&mut self, key: usize) -> CarrierView {
+        let mut view = self.base.clone().with_denied(key, self.denied_tx.clone());
+        if let Some(window) = self.accept_hold {
+            let (gate, signal) = hold_gate(window);
+            view = view.with_hold(gate);
+            self.holds.push(signal);
+        }
+        view
     }
 }
 
@@ -112,12 +130,44 @@ pub(super) struct Params {
     pub(super) require_dial_filter: bool,
     /// The disconnection budget (`--supervise`).
     pub(super) total: Duration,
-    pub(super) tunnel_id: String,
-    /// `"local"` or `"dynamic"`.
-    pub(super) mode: &'static str,
+    /// The forwards this supervisor keeps, in command-line order.
+    pub(super) forwards: Vec<ForwardTag>,
     pub(super) recovery: RecoveryConfig,
     /// `[transport]` as read at the first open; every redial uses it.
     pub(super) tuning: qsh_transport::TransportTuning,
+}
+
+/// One forward a supervisor keeps: what its diagnostic lines name.
+pub(super) struct ForwardTag {
+    /// The forward's position on the command line; the key its denials and
+    /// its end are reported under.
+    pub(super) key: usize,
+    pub(super) tunnel_id: String,
+    /// `"local"`, `"remote"` or `"dynamic"`.
+    pub(super) mode: &'static str,
+    /// Whether the lines carry `forward_index` (a `tunnel.open_many` call).
+    pub(super) numbered: bool,
+    /// Cleared when this forward ended on its own while others went on.
+    live: bool,
+}
+
+impl ForwardTag {
+    pub(super) fn new(key: usize, tunnel_id: String, mode: &'static str, numbered: bool) -> Self {
+        Self {
+            key,
+            tunnel_id,
+            mode,
+            numbered,
+            live: true,
+        }
+    }
+}
+
+/// A forward that ended while the others kept going (ADR-0070 decision
+/// 3-4).
+pub(super) struct ForwardEnd {
+    pub(super) key: usize,
+    pub(super) err: OpError,
 }
 
 /// How a lost carrier is found again (decision 4).
@@ -134,6 +184,7 @@ pub(super) struct Route {
 /// everything the task holds.
 pub(super) struct SuperviseTask {
     handle: tokio::task::JoinHandle<SuperviseEnd>,
+    ended: mpsc::UnboundedReceiver<ForwardEnd>,
 }
 
 /// How a supervised tunnel ended.
@@ -156,6 +207,35 @@ impl SuperviseTask {
     }
 }
 
+/// What a supervised multi-forward call's supervisor reports.
+pub(super) enum SuperviseEvent {
+    /// A forward ended while the tunnel as a whole went on.
+    Ended(ForwardEnd),
+    /// The tunnel is over.
+    Over(SuperviseEnd),
+}
+
+impl SuperviseTask {
+    /// The next forward that ended on its own, or the end of the tunnel.
+    /// Cancel-safe.
+    pub(super) async fn next_event(&mut self) -> SuperviseEvent {
+        let ended = &mut self.ended;
+        let handle = &mut self.handle;
+        tokio::select! {
+            Some(end) = ended.recv() => SuperviseEvent::Ended(end),
+            end = async {
+                match handle.await {
+                    Ok(end) => end,
+                    Err(err) => SuperviseEnd::Failed(OpError::new(
+                        ErrorCode::Internal,
+                        format!("the tunnel supervisor stopped unexpectedly: {err}"),
+                    )),
+                }
+            } => SuperviseEvent::Over(end),
+        }
+    }
+}
+
 impl Drop for SuperviseTask {
     fn drop(&mut self) {
         self.handle.abort();
@@ -167,12 +247,14 @@ pub(super) fn spawn(
     wiring: Wiring,
     params: Params,
     session: Session,
-    remote: Option<RemoteTunnel>,
+    remote: Option<RemoteSet>,
 ) -> SuperviseTask {
+    let (ended_tx, ended) = mpsc::unbounded_channel();
     let mut supervisor = Supervisor::new(wiring, params);
     supervisor.remote = remote;
+    supervisor.ended = Some(ended_tx);
     let handle = tokio::spawn(supervisor.run(session));
-    SuperviseTask { handle }
+    SuperviseTask { handle, ended }
 }
 
 /// One supervise diagnostic line (decision 12). Field order is the wire
@@ -192,7 +274,7 @@ struct Line<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     attempt: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    code: Option<&'a str>,
+    code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     outage_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,7 +284,11 @@ struct Line<'a> {
     generation: Option<u64>,
     /// The id a `-R` tunnel had before it was re-opened (decision 13).
     #[serde(skip_serializing_if = "Option::is_none")]
-    previous_tunnel_id: Option<&'a str>,
+    previous_tunnel_id: Option<String>,
+    /// The forward's position on the command line, for a call with several
+    /// (ADR-0070 decision 3-5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forward_index: Option<usize>,
 }
 
 fn millis(d: Duration) -> u64 {
@@ -264,7 +350,7 @@ struct Supervisor {
     params: Params,
     tx: watch::Sender<CarrierState>,
     watch: PathWatch,
-    denied_rx: mpsc::UnboundedReceiver<Arc<ForwardCarrier>>,
+    denied_rx: mpsc::UnboundedReceiver<(usize, Arc<ForwardCarrier>)>,
     current: Arc<ForwardCarrier>,
     /// How many times the carrier has been replaced. Peer denials only end
     /// the tunnel once this is nonzero: a tunnel that never lost its first
@@ -275,21 +361,26 @@ struct Supervisor {
     /// Control pumps of superseded connections, kept so an old connection
     /// that comes back keeps being answered. Aborted with the supervisor.
     old_pumps: Vec<AbortOnDrop>,
-    /// Tells the accept-hold gate when an attempt runs or starts next.
-    hold: Option<HoldSignal>,
-    /// The registration a `-R` tunnel keeps on the peer.
-    remote: Option<RemoteTunnel>,
+    /// Tell each forward's accept-hold gate when an attempt runs or starts
+    /// next.
+    holds: Vec<HoldSignal>,
+    /// The registrations the `-R` forwards keep on the peer.
+    remote: Option<RemoteSet>,
+    /// Where a forward that ended on its own is reported.
+    ended: Option<mpsc::UnboundedSender<ForwardEnd>>,
 }
 
 impl Supervisor {
     fn new(wiring: Wiring, params: Params) -> Self {
         let Wiring {
-            view: _,
+            base: _,
             tx,
             watch,
+            denied_tx: _,
             denied_rx,
             initial,
-            hold,
+            accept_hold: _,
+            holds,
         } = wiring;
         let backoff = Backoff::new(StdRng::from_rng(&mut rand::rng()));
         let pacer = Pacer::new(backoff, wake::subscribe());
@@ -304,24 +395,27 @@ impl Supervisor {
             pacer,
             budget,
             old_pumps: Vec::new(),
-            hold,
+            holds,
             remote: None,
+            ended: None,
         }
     }
 
     /// An attempt is running or about to (accept-hold, decision 19).
     fn hold_attempting(&self) {
-        if let Some(hold) = &self.hold {
+        for hold in &self.holds {
             hold.attempting();
         }
     }
 
-    fn line(&self, kind: &'static str) -> Line<'_> {
+    /// One line for `tag`, with the fields every line of a kind shares left
+    /// for the caller to fill in.
+    fn line_for<'a>(tag: &'a ForwardTag, kind: &'static str, at: &str) -> Line<'a> {
         Line {
             supervise: kind,
-            at: crate::config::now_rfc3339(),
-            tunnel_id: &self.params.tunnel_id,
-            mode: self.params.mode,
+            at: at.to_string(),
+            tunnel_id: &tag.tunnel_id,
+            mode: tag.mode,
             route: "forward",
             host: None,
             cause: None,
@@ -331,12 +425,49 @@ impl Supervisor {
             slept_ms: None,
             generation: None,
             previous_tunnel_id: None,
+            forward_index: tag.numbered.then_some(tag.key),
         }
     }
 
-    fn emit(line: &Line<'_>) {
-        let json = serde_json::to_string(line).unwrap_or_else(|_| "{}".to_string());
-        tracing::info!(target: TARGET, "{}", json);
+    /// Emit one `kind` line per live forward (ADR-0070 decision 3-5: the
+    /// `tunnel_id` is a required key, so a connection event is one line
+    /// for each forward, all with the same `at`). `fill` adds what the
+    /// event says.
+    fn emit_each(&self, kind: &'static str, fill: impl Fn(&mut Line<'_>)) {
+        self.emit_each_with(kind, |line, _| fill(line));
+    }
+
+    fn emit_each_with(&self, kind: &'static str, fill: impl Fn(&mut Line<'_>, usize)) {
+        let at = crate::config::now_rfc3339();
+        for tag in self.params.forwards.iter().filter(|tag| tag.live) {
+            let mut line = Self::line_for(tag, kind, &at);
+            fill(&mut line, tag.key);
+            let json = serde_json::to_string(&line).unwrap_or_else(|_| "{}".to_string());
+            tracing::info!(target: TARGET, "{}", json);
+        }
+    }
+
+    /// One forward ended while others go on. `Some(err)` when it was the
+    /// last live one, so the whole tunnel is over.
+    fn end_forward(&mut self, key: usize, err: OpError) -> Option<OpError> {
+        let others = self
+            .params
+            .forwards
+            .iter()
+            .filter(|tag| tag.live && tag.key != key)
+            .count();
+        if others == 0 {
+            // The last one stays "live" so the lines saying the tunnel
+            // gave up still name it.
+            return Some(err);
+        }
+        if let Some(tag) = self.params.forwards.iter_mut().find(|tag| tag.key == key) {
+            tag.live = false;
+        }
+        if let Some(ended) = &self.ended {
+            let _ = ended.send(ForwardEnd { key, err });
+        }
+        None
     }
 
     fn outage_ms(&self) -> u64 {
@@ -364,9 +495,7 @@ impl Supervisor {
                     // sees "down" without also seeing an attempt coming.
                     self.hold_attempting();
                     let _ = self.tx.send(CarrierState::Disconnected);
-                    let mut line = self.line("lost");
-                    line.cause = cause;
-                    Self::emit(&line);
+                    self.emit_each("lost", |line| line.cause = cause);
                     match self.reestablish().await {
                         Ok(next) => session = next,
                         Err(err) => return SuperviseEnd::Failed(self.give_up(err)),
@@ -380,10 +509,11 @@ impl Supervisor {
     /// error back for the caller to render.
     fn give_up(&self, err: OpError) -> OpError {
         let code = err.code.to_string();
-        let mut line = self.line("gave_up");
-        line.code = Some(&code);
-        line.outage_ms = Some(self.outage_ms());
-        Self::emit(&line);
+        let outage = self.outage_ms();
+        self.emit_each("gave_up", |line| {
+            line.code = Some(code.clone());
+            line.outage_ms = Some(outage);
+        });
         err
     }
 
@@ -393,10 +523,11 @@ impl Supervisor {
         self.monitor_forward(session, link).await
     }
 
-    /// A peer `PERMISSION_DENIED` ends a tunnel that has already been
-    /// re-established (decision 9); a first-connection denial behaves as it
-    /// does without `--supervise`.
-    fn denial_ends_the_tunnel(&self, denied: &Arc<ForwardCarrier>) -> bool {
+    /// A peer `PERMISSION_DENIED` ends a forward of a tunnel that has
+    /// already been re-established (decision 9); a first-connection denial
+    /// behaves as it does without `--supervise`. The last forward's end is
+    /// the tunnel's.
+    fn denial_ends_the_forward(&self, denied: &Arc<ForwardCarrier>) -> bool {
         self.generation > 0 && Arc::ptr_eq(denied, &self.current)
     }
 
@@ -418,7 +549,7 @@ impl Supervisor {
             session,
             self.watch.clone(),
             Arc::clone(&probes),
-            self.remote.as_mut().map(RemoteTunnel::pump_channel),
+            self.remote.as_mut().map(RemoteSet::pump_channel),
         ));
         let mut wake_log = wake::subscribe();
         let mut denied_open = true;
@@ -441,9 +572,11 @@ impl Supervisor {
                         }
                     } => {
                         match denied {
-                            Some(carrier) => {
-                                if self.denial_ends_the_tunnel(&carrier) {
-                                    return Ended::Fatal(permission_denied());
+                            Some((key, carrier)) => {
+                                if self.denial_ends_the_forward(&carrier)
+                                    && let Some(err) = self.end_forward(key, permission_denied())
+                                {
+                                    return Ended::Fatal(err);
                                 }
                             }
                             None => denied_open = false,
@@ -499,9 +632,7 @@ impl Supervisor {
     }
 
     fn log_wake(&self, event: WakeEvent) {
-        let mut line = self.line("wake");
-        line.slept_ms = Some(event.slept_ms);
-        Self::emit(&line);
+        self.emit_each("wake", |line| line.slept_ms = Some(event.slept_ms));
     }
 
     /// Attempt until a carrier is back or the tunnel must end.
@@ -531,7 +662,15 @@ impl Supervisor {
                 Err(err) => Err(err),
             };
             match attempted {
-                Ok((next, reissued)) => return Ok(self.install(next, reissued)),
+                Ok((next, reissued)) => {
+                    // Every forward that was to be re-opened was refused:
+                    // nothing is left for the new carrier to carry.
+                    if let Some(over) = self.every_forward_refused(reissued.as_ref()) {
+                        Self::discard(next);
+                        return Err(over);
+                    }
+                    return Ok(self.install(next, reissued));
+                }
                 Err(err) => {
                     if classify(err.source, &err.op.code, err.op.retryable) == Disposition::Stop {
                         return Err(err.op);
@@ -540,20 +679,21 @@ impl Supervisor {
                         self.pacer.backoff_mut().refused();
                     }
                     let code = err.op.code.to_string();
-                    let mut line = self.line("retry");
-                    line.cause = err.cause.map(ReconnectCause::as_str);
-                    line.attempt = Some(attempt);
-                    line.code = Some(&code);
-                    line.outage_ms = Some(self.outage_ms());
-                    Self::emit(&line);
+                    let outage = self.outage_ms();
+                    self.emit_each("retry", |line| {
+                        line.cause = err.cause.map(ReconnectCause::as_str);
+                        line.attempt = Some(attempt);
+                        line.code = Some(code.clone());
+                        line.outage_ms = Some(outage);
+                    });
                     last = Some(err.op);
                 }
             }
             let remaining = self.budget.remaining(Instant::now());
-            let hold = self.hold.as_ref();
+            let holds = &self.holds;
             let waited = tokio::select! {
                 waited = self.pacer.wait_planned(|delay| {
-                    if let Some(hold) = hold {
+                    for hold in holds {
                         hold.next_in(delay);
                     }
                 }) => waited,
@@ -588,14 +728,21 @@ impl Supervisor {
         self.generation = self.generation.saturating_add(1);
         self.budget.reestablished(Instant::now());
         let _ = self.tx.send(CarrierState::Live(carrier));
-        if let Some(hold) = &self.hold {
+        for hold in &self.holds {
             hold.idle();
         }
-        let previous = reissued.and_then(|reissued| self.adopt(reissued));
-        let mut line = self.line("reestablished");
-        line.outage_ms = Some(self.outage_ms());
-        line.previous_tunnel_id = previous.as_deref();
-        Self::emit(&line);
+        let previous = match reissued {
+            Some(reissued) => self.adopt(reissued),
+            None => Vec::new(),
+        };
+        let outage = self.outage_ms();
+        self.emit_each_with("reestablished", |line, key| {
+            line.outage_ms = Some(outage);
+            line.previous_tunnel_id = previous
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, id)| id.clone());
+        });
         session
     }
 

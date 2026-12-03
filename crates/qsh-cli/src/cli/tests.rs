@@ -115,16 +115,15 @@ fn remote_forward_is_repeatable_scoped_to_the_interactive_form_and_coexists_with
     assert!(Cli::try_parse_from(["qsh", "attach", "box/01K0", "-R", "9000:127.0.0.1:22"]).is_err());
 }
 
-/// `qsh tunnel open` takes a bare host and exactly one of
-/// `--local`/`-L`, `--remote`/`-R`, or `--dynamic`/`-D`
-/// (`docs/CLI.md` §6.9) — none, or more than one, is a clap usage
-/// error (exit 2), because a tunnel with no forward — or two
-/// contradictory ones — is nothing. `--dynamic` given twice is a
-/// separate `INVALID_ARGUMENT` refusal built in `main.rs`'s
-/// `run_tunnel_open_dynamic` (not clap, and not `Ops`: `Ops::tunnel_dynamic`
-/// never sees `args.dynamic`'s length), not a clap usage error — clap's
-/// own conflict machinery only rejects *different* flags colliding, so
-/// this test does not cover that case.
+/// The specs of a `tunnel open` flag, as typed.
+fn specs(values: &[ForwardArg]) -> Vec<&str> {
+    values.iter().map(|v| v.spec.as_str()).collect()
+}
+
+/// `qsh tunnel open` takes a bare host and at least one of
+/// `--local`/`-L`, `--remote`/`-R`, or `--dynamic`/`-D` (`docs/CLI.md`
+/// §6.9, ADR-0070) — none is a clap usage error (exit 2), because a
+/// tunnel with no forward is nothing. The three flags repeat and mix.
 #[test]
 fn tunnel_open_takes_a_bare_host_and_exactly_one_of_local_or_remote() {
     let cli = Cli::try_parse_from([
@@ -139,8 +138,8 @@ fn tunnel_open_takes_a_bare_host_and_exactly_one_of_local_or_remote() {
     match cli.command.unwrap() {
         Command::Tunnel(TunnelCmd::Open(args)) => {
             assert_eq!(args.host, "box");
-            assert_eq!(args.local.as_deref(), Some("8080:localhost:3000"));
-            assert_eq!(args.remote, None);
+            assert_eq!(specs(&args.local), ["8080:localhost:3000"]);
+            assert!(args.remote.is_empty());
         }
         other => panic!("expected tunnel open, got {other:?}"),
     }
@@ -160,8 +159,8 @@ fn tunnel_open_takes_a_bare_host_and_exactly_one_of_local_or_remote() {
     .unwrap();
     match cli.command.unwrap() {
         Command::Tunnel(TunnelCmd::Open(args)) => {
-            assert_eq!(args.local, None);
-            assert_eq!(args.remote.as_deref(), Some("9000:127.0.0.1:22"));
+            assert!(args.local.is_empty());
+            assert_eq!(specs(&args.remote), ["9000:127.0.0.1:22"]);
         }
         other => panic!("expected tunnel open, got {other:?}"),
     }
@@ -170,43 +169,86 @@ fn tunnel_open_takes_a_bare_host_and_exactly_one_of_local_or_remote() {
 
     assert!(Cli::try_parse_from(["qsh", "tunnel", "open", "box"]).is_err());
     assert!(Cli::try_parse_from(["qsh", "tunnel", "open", "-L", "1:h:2"]).is_err());
-    // Both at once is a usage error, not a "last one wins".
-    assert!(
-        Cli::try_parse_from(["qsh", "tunnel", "open", "box", "-L", "1:h:2", "-R", "3:h:4",])
-            .is_err()
-    );
-
-    // `-D` is a third, mutually exclusive mode.
+    // `-D` is a third mode.
     let cli = Cli::try_parse_from(["qsh", "tunnel", "open", "box", "-D", "1080"]).unwrap();
     match cli.command.unwrap() {
         Command::Tunnel(TunnelCmd::Open(args)) => {
-            assert_eq!(args.local, None);
-            assert_eq!(args.remote, None);
-            assert_eq!(args.dynamic, vec!["1080".to_string()]);
+            assert!(args.local.is_empty());
+            assert!(args.remote.is_empty());
+            assert_eq!(specs(&args.dynamic), ["1080"]);
         }
         other => panic!("expected tunnel open, got {other:?}"),
     }
-    // `--dynamic` conflicts with `--local` and `--remote` alike, in
-    // either flag order.
-    assert!(
-        Cli::try_parse_from(["qsh", "tunnel", "open", "box", "-D", "1080", "-L", "1:h:2",])
-            .is_err()
+}
+
+/// ADR-0070 decision 1-1: the three flags repeat and mix, and the
+/// command-line order across flags is recoverable from the stamps.
+#[test]
+fn tunnel_open_forwards_repeat_and_mix_in_command_line_order() {
+    let cli = Cli::try_parse_from([
+        "qsh",
+        "tunnel",
+        "open",
+        "box",
+        "-D",
+        "1080",
+        "-R",
+        "9000:localhost:9000",
+        "-L",
+        "8080:localhost:3000",
+        "-L",
+        "5432:db:5432",
+        "--supervise",
+        "600000",
+    ])
+    .unwrap();
+    let Command::Tunnel(TunnelCmd::Open(args)) = cli.command.unwrap() else {
+        panic!("expected tunnel open");
+    };
+    assert_eq!(specs(&args.local), ["8080:localhost:3000", "5432:db:5432"]);
+    assert_eq!(specs(&args.remote), ["9000:localhost:9000"]);
+    assert_eq!(specs(&args.dynamic), ["1080"]);
+    let mut all: Vec<(usize, &str)> = [&args.local, &args.remote, &args.dynamic]
+        .into_iter()
+        .flatten()
+        .map(|f| (f.seq, f.spec.as_str()))
+        .collect();
+    all.sort_unstable();
+    let order: Vec<&str> = all.into_iter().map(|(_, spec)| spec).collect();
+    assert_eq!(
+        order,
+        [
+            "1080",
+            "9000:localhost:9000",
+            "8080:localhost:3000",
+            "5432:db:5432"
+        ]
     );
-    assert!(
-        Cli::try_parse_from(["qsh", "tunnel", "open", "box", "-L", "1:h:2", "-D", "1080",])
-            .is_err()
-    );
-    assert!(
-        Cli::try_parse_from(["qsh", "tunnel", "open", "box", "-D", "1080", "-R", "3:h:4",])
-            .is_err()
-    );
-    // `--dynamic` given twice parses fine at the clap layer
-    // (`main.rs`'s `run_tunnel_open_dynamic` refuses it downstream,
-    // before `Ops::tunnel_dynamic` is ever called) — this is not a
-    // usage error.
-    assert!(
-        Cli::try_parse_from(["qsh", "tunnel", "open", "box", "-D", "1080", "-D", "1081",]).is_ok()
-    );
+    assert!(!args.allow_partial);
+    // `--dynamic` twice and the mixes are clap-valid now.
+    for argv in [
+        ["qsh", "tunnel", "open", "box", "-D", "1080", "-D", "1081"],
+        ["qsh", "tunnel", "open", "box", "-L", "1:h:2", "-R", "3:h:4"],
+        ["qsh", "tunnel", "open", "box", "-D", "1080", "-L", "1:h:2"],
+    ] {
+        assert!(Cli::try_parse_from(argv).is_ok(), "{argv:?}");
+    }
+    let cli = Cli::try_parse_from([
+        "qsh",
+        "tunnel",
+        "open",
+        "box",
+        "-L",
+        "1:h:2",
+        "-L",
+        "3:h:4",
+        "--allow-partial",
+    ])
+    .unwrap();
+    let Command::Tunnel(TunnelCmd::Open(args)) = cli.command.unwrap() else {
+        panic!("expected tunnel open");
+    };
+    assert!(args.allow_partial);
 }
 
 /// `--wait` (`docs/CLI.md` §6.9, issue #4 item 5a): defaults to `0`

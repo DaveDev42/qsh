@@ -47,13 +47,18 @@ pub(crate) type ActivityHook = Arc<dyn Fn() + Send + Sync>;
 /// (ADR-0023 decision 19).
 pub(crate) const HELD_MAX: usize = 64;
 
+/// Where a forward's `PERMISSION_DENIED` is reported, keyed by the forward.
+pub(crate) type DeniedSender = mpsc::UnboundedSender<(usize, Arc<ForwardCarrier>)>;
+
 /// A cheap, cloneable reader of the current [`CarrierState`].
 #[derive(Clone)]
 pub(crate) struct CarrierView {
     rx: watch::Receiver<CarrierState>,
     activity: Option<ActivityHook>,
-    /// Told which carrier a peer answered `PERMISSION_DENIED` on.
-    denied: Option<mpsc::UnboundedSender<Arc<ForwardCarrier>>>,
+    /// Told which carrier a peer answered `PERMISSION_DENIED` on, tagged
+    /// with the index of the forward this view serves (ADR-0070: one
+    /// supervisor watches several forwards).
+    denied: Option<(usize, DeniedSender)>,
     /// Present only for a tunnel opened with `--accept-hold`.
     hold: Option<HoldGate>,
 }
@@ -96,16 +101,16 @@ impl CarrierView {
     /// decision 9: the peer's policy only changes with a restart, so the
     /// supervisor ends the tunnel rather than let every connection be
     /// refused forever).
-    pub(crate) fn with_denied(mut self, tx: mpsc::UnboundedSender<Arc<ForwardCarrier>>) -> Self {
-        self.denied = Some(tx);
+    pub(crate) fn with_denied(mut self, forward: usize, tx: DeniedSender) -> Self {
+        self.denied = Some((forward, tx));
         self
     }
 
     /// The peer refused a `TCP_CONNECT` on `carrier` with
     /// `PERMISSION_DENIED`.
     pub(crate) fn note_permission_denied(&self, carrier: &Arc<ForwardCarrier>) {
-        if let Some(tx) = &self.denied {
-            let _ = tx.send(Arc::clone(carrier));
+        if let Some((forward, tx)) = &self.denied {
+            let _ = tx.send((*forward, Arc::clone(carrier)));
         }
     }
 

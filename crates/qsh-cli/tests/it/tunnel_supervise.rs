@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use common::{CLIENT_ALIAS, HOST_ALIAS, Sandbox, ServeGuard, poll_until};
 use qsh_core::{Ops, Paths, RecoveryConfig};
-use qsh_proto::{ErrorCode, TunnelDynamicReq, TunnelOpenReq};
+use qsh_proto::{ErrorCode, ForwardOpenReq, TunnelDynamicReq, TunnelOpenManyReq, TunnelOpenReq};
 use qsh_testkit::chaos::{ChaosPolicy, ChaosProxy};
 use qsh_testkit::net_probe::free_port;
 use serde_json::Value;
@@ -66,7 +66,10 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
         event: &tracing::Event<'_>,
         _ctx: tracing_subscriber::layer::Context<'_, S>,
     ) {
-        if event.metadata().target() != qsh_core::tunnel::supervise::TARGET {
+        // The supervisor's lines, and the holder's lifecycle lines (told
+        // apart by their first key, `supervise` or `lifecycle`).
+        let target = event.metadata().target();
+        if target != qsh_core::tunnel::supervise::TARGET && target != qsh_core::lifecycle::TARGET {
             return;
         }
         let mut line = String::new();
@@ -851,4 +854,339 @@ fn supervised_remote_peer_restarted_without_forward_remote_ends_permission_denie
     assert_eq!(gave_up[0]["code"], "PERMISSION_DENIED");
     let denies = settled_denies(&mut rig, "forward.remote");
     assert_eq!(denies.len(), 1, "one deny, no retry storm: {denies:?}");
+}
+
+// ---------------------------------------------------------------------------
+// several forwards on one connection (ADR-0070)
+// ---------------------------------------------------------------------------
+
+fn fwd_local(echo: u16) -> ForwardOpenReq {
+    ForwardOpenReq {
+        mode: "local".to_string(),
+        bind: None,
+        listen_port: u32::from(free_port()),
+        forward_host: Some("127.0.0.1".to_string()),
+        forward_port: Some(u32::from(echo)),
+    }
+}
+
+fn fwd_remote(echo: u16) -> ForwardOpenReq {
+    ForwardOpenReq {
+        mode: "remote".to_string(),
+        ..fwd_local(echo)
+    }
+}
+
+fn fwd_dynamic() -> ForwardOpenReq {
+    ForwardOpenReq {
+        mode: "dynamic".to_string(),
+        bind: None,
+        listen_port: u32::from(free_port()),
+        forward_host: None,
+        forward_port: None,
+    }
+}
+
+fn many_req(forwards: Vec<ForwardOpenReq>, supervise_ms: u32) -> TunnelOpenManyReq {
+    TunnelOpenManyReq {
+        host: HOST_ALIAS.to_string(),
+        forwards,
+        wait_ms: None,
+        supervise_ms: (supervise_ms != 0).then_some(supervise_ms),
+        accept_hold_ms: None,
+        allow_partial: false,
+    }
+}
+
+/// The bound port of element `index` of an opened call.
+fn port_of(data: &qsh_proto::TunnelOpenMany, index: usize) -> u16 {
+    u16::try_from(data.forwards[index].actual_port.expect("bound port")).unwrap()
+}
+
+fn id_of(data: &qsh_proto::TunnelOpenMany, index: usize) -> String {
+    data.forwards[index].tunnel_id.clone().expect("tunnel id")
+}
+
+/// The captured lifecycle `kind` lines of a call's forward `index`.
+fn lifecycle_lines(kind: &str, index: usize) -> Vec<Value> {
+    captured()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|line| line["lifecycle"] == kind && line["forward_index"] == index)
+        .cloned()
+        .collect()
+}
+
+/// L3: `-L` twice, `-D` and `-R` stand together on one connection, and the
+/// proxy in front of the host sees one client, not four.
+#[test]
+fn many_forwards_share_one_connection() {
+    let rig = Rig::start();
+    let echo = start_echo();
+    let hold = rig
+        .ops()
+        .tunnel_open_many(many_req(
+            vec![
+                fwd_local(echo),
+                fwd_local(echo),
+                fwd_dynamic(),
+                fwd_remote(echo),
+            ],
+            0,
+        ))
+        .expect("open four forwards in one call");
+    let data = hold.data().clone();
+    let modes: Vec<_> = data
+        .forwards
+        .iter()
+        .map(|f| f.mode.as_deref().unwrap())
+        .collect();
+    assert_eq!(modes, ["local", "local", "dynamic", "remote"]);
+    assert!(data.forwards.iter().all(|f| f.ok), "{data:?}");
+    assert!(!data.supervised);
+
+    round_trip(port_of(&data, 0), b"first -L");
+    round_trip(port_of(&data, 1), b"second -L");
+    round_trip(port_of(&data, 3), b"the -R");
+    let mut socks = connect(port_of(&data, 2));
+    socks.write_all(&[0x05, 0x01, 0x00]).unwrap();
+    let mut method = [0u8; 2];
+    socks.read_exact(&mut method).unwrap();
+    assert_eq!(method, [0x05, 0x00], "the -D listener speaks SOCKS5");
+
+    let flows = rig.runtime.block_on(rig.proxy.flows());
+    assert_eq!(flows.len(), 1, "four forwards, one connection: {flows:?}");
+    hold.close();
+}
+
+/// L4: a blackhole long enough to lose the path loses every forward
+/// together, and one re-dial brings all of them back: same listeners, same
+/// ids for `-L`/`-D`, a re-issued `-R`.
+#[test]
+fn a_multi_forward_tunnel_resumes_all_forwards_after_one_blackhole() {
+    let rig = Rig::start();
+    let echo = start_echo();
+    let hold = rig
+        .ops()
+        .tunnel_open_many(many_req(
+            vec![fwd_local(echo), fwd_dynamic(), fwd_remote(echo)],
+            BUDGET_MS,
+        ))
+        .expect("open the supervised call");
+    let data = hold.data().clone();
+    assert!(data.supervised);
+    let ids: Vec<String> = (0..3).map(|i| id_of(&data, i)).collect();
+    let (local, remote) = (port_of(&data, 0), port_of(&data, 2));
+    round_trip(local, b"before");
+    round_trip(remote, b"before");
+
+    rig.blackhole(Duration::from_secs(6));
+    // Every forward reports the one connection event; the `-R` keeps
+    // being known by the id it had when its lines were keyed (decision 13).
+    for id in &ids[..2] {
+        wait_for(id, "reestablished", 1);
+    }
+    wait_for_any_reestablished_after(&ids[2]);
+    round_trip(local, b"after");
+    round_trip(remote, b"after");
+    assert!(
+        !refused(port_of(&data, 1)),
+        "the SOCKS listener stayed bound"
+    );
+
+    // One loss, one re-establishment, per forward, with the same `at` for
+    // the connection event, and a single new client at the proxy.
+    for id in &ids[..2] {
+        assert_eq!(lines_of(id, "lost").len(), 1, "{id}");
+        assert_eq!(lines_of(id, "reestablished").len(), 1, "{id}");
+        assert_eq!(lines_of(id, "gave_up").len(), 0, "{id}");
+    }
+    let lost_local = &lines_of(&ids[0], "lost")[0];
+    let lost_socks = &lines_of(&ids[1], "lost")[0];
+    assert_eq!(lost_local["at"], lost_socks["at"], "one connection event");
+    assert_eq!(lost_local["forward_index"], 0);
+    assert_eq!(lost_socks["forward_index"], 1);
+    // Redial attempts during the blackhole may each use a new flow; what
+    // must hold is that every forward rode the same single new connection.
+    let back_local = &lines_of(&ids[0], "reestablished")[0];
+    let back_socks = &lines_of(&ids[1], "reestablished")[0];
+    assert_eq!(back_local["at"], back_socks["at"], "one re-dial for all");
+    assert_eq!(back_local["outage_ms"], back_socks["outage_ms"]);
+    hold.close();
+}
+
+/// A `reestablished` line whose `previous_tunnel_id` is `previous`.
+fn wait_for_any_reestablished_after(previous: &str) {
+    reestablished_after(previous);
+}
+
+/// L4: when the peer will not take one `-R` back, only that forward ends
+/// (a `tunnel_ended` line, ADR-0070 decision 3-4); the others, and the
+/// holder, go on.
+#[test]
+fn a_refused_remote_reissue_ends_only_that_forward() {
+    let mut rig = Rig::start();
+    let echo = start_echo();
+    let hold = rig
+        .ops()
+        .tunnel_open_many(many_req(
+            vec![fwd_local(echo), fwd_remote(echo), fwd_remote(echo)],
+            BUDGET_MS,
+        ))
+        .expect("open the supervised call");
+    let data = hold.data().clone();
+    let (local, kept, taken) = (port_of(&data, 0), port_of(&data, 1), port_of(&data, 2));
+    let local_id = id_of(&data, 0);
+    hold.announce_opened();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let holder = thread::spawn(move || {
+        hold.hold_until(async move {
+            let _ = stopped.await;
+        })
+    });
+    round_trip(local, b"warm");
+    round_trip(kept, b"warm");
+
+    // The host goes away, which frees both `-R` ports, and someone else
+    // binds one of them before the host is back.
+    rig.kill_serve();
+    wait_for(&local_id, "lost", 1);
+    let squatter = TcpListener::bind(("127.0.0.1", taken)).expect("the port is free again");
+    rig.restart_serve();
+
+    let ended = poll_until("the `tunnel_ended` line of the refused -R", WAIT, || {
+        lifecycle_lines("tunnel_ended", 2).first().cloned()
+    });
+    assert_eq!(ended["code"], "CONNECTION_FAILED", "{ended}");
+    wait_for(&local_id, "reestablished", 1);
+    round_trip(local, b"after");
+    round_trip(kept, b"after");
+    assert!(
+        !holder.is_finished(),
+        "the holder lives while a forward does"
+    );
+    assert!(
+        lifecycle_lines("tunnel_ended", 0).is_empty()
+            && lifecycle_lines("tunnel_ended", 1).is_empty(),
+        "only the refused forward ended"
+    );
+    assert!(lines_of(&local_id, "gave_up").is_empty());
+    drop(squatter);
+    let _ = stop.send(());
+    let outcome = holder.join().expect("the holder thread");
+    assert!(
+        outcome.is_none(),
+        "a deliberate stop is not a failure: {outcome:?}"
+    );
+}
+
+/// The default open policy against a real peer: a `-R` the host refuses
+/// fails the whole call with its own code and position, and nothing it had
+/// opened stays bound.
+#[test]
+fn a_denied_remote_forward_fails_the_call_and_closes_what_was_opened() {
+    let mut rig = Rig::start();
+    let echo = start_echo();
+    restart_without_forward_remote(&mut rig);
+    let first = fwd_local(echo);
+    let first_port = u16::try_from(first.listen_port).unwrap();
+    let err = rig
+        .ops()
+        .tunnel_open_many(many_req(vec![first, fwd_remote(echo), fwd_dynamic()], 0))
+        .map(|_| ())
+        .expect_err("the denied -R fails the call");
+    assert_eq!(err.code, ErrorCode::PermissionDenied, "{err:?}");
+    assert_eq!(err.details["forward_index"], 1, "{err:?}");
+    TcpListener::bind(("127.0.0.1", first_port))
+        .unwrap_or_else(|e| panic!("the first forward was not closed again: {e}"));
+}
+
+/// Authorization (ADR-0070 decision 4-2): the peer judges every forward by
+/// its own rule. A `-R` it denies does not take the `-L` or `-D` down, and
+/// the `-L` it allows does not carry the `-R` through. Each forward leaves
+/// its own audit record.
+#[test]
+fn a_denied_remote_forward_does_not_change_the_other_forwards_decisions() {
+    let mut rig = Rig::start();
+    let echo = start_echo();
+    restart_without_forward_remote(&mut rig);
+    let mut req = many_req(vec![fwd_local(echo), fwd_remote(echo), fwd_dynamic()], 0);
+    req.allow_partial = true;
+    let hold = rig
+        .ops()
+        .tunnel_open_many(req)
+        .expect("open with --allow-partial");
+    let data = hold.data().clone();
+    assert!(data.forwards[0].ok && data.forwards[2].ok, "{data:?}");
+    assert!(!data.forwards[1].ok, "{data:?}");
+    let error = data.forwards[1].error.as_ref().expect("the refusal");
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert_eq!(error.details["forward_index"], 1);
+
+    // The `-L` is still authorized, each time, by its own rule.
+    round_trip(port_of(&data, 0), b"allowed");
+    // The `-D` listener is up and its CONNECT is judged as `forward.local`
+    // too (what the dial filter then does with a host-local target is a
+    // different question).
+    let _ = socks_connect_reply(port_of(&data, 2));
+    hold.close();
+
+    let records = {
+        rig.stop_serve();
+        rig.host.audit_records()
+    };
+    let count = |action: &str, decision: &str| {
+        records
+            .iter()
+            .filter(|r| r["action"] == action && r["decision"] == decision)
+            .count()
+    };
+    assert_eq!(count("forward.remote", "deny"), 1, "{records:?}");
+    assert_eq!(count("forward.remote", "allow"), 0, "{records:?}");
+    assert!(
+        count("forward.local", "allow") >= 2,
+        "the -L and the -D each had their own decision: {records:?}"
+    );
+}
+
+/// Each forward is its own request to the peer's choke point, so each leaves
+/// its own audit record (ADR-0070 decision 4-3), not one per call.
+#[test]
+fn every_forward_of_a_call_leaves_its_own_audit_record() {
+    let mut rig = Rig::start();
+    let echo = start_echo();
+    let hold = rig
+        .ops()
+        .tunnel_open_many(many_req(
+            vec![fwd_remote(echo), fwd_remote(echo), fwd_local(echo)],
+            0,
+        ))
+        .expect("open the call");
+    let data = hold.data().clone();
+    round_trip(port_of(&data, 2), b"one");
+    round_trip(port_of(&data, 2), b"two");
+    hold.close();
+    rig.stop_serve();
+    let records = rig.host.audit_records();
+    let count = |action: &str| {
+        records
+            .iter()
+            .filter(|r| r["action"] == action && r["decision"] == "allow")
+            .count()
+    };
+    // The open of a `-R` names its bind address; its close names the id.
+    let opened = records
+        .iter()
+        .filter(|r| {
+            r["action"] == "forward.remote"
+                && r["resource"].as_str().is_some_and(|x| x.contains(':'))
+        })
+        .count();
+    assert_eq!(opened, 2, "one per -R: {records:?}");
+    assert_eq!(
+        count("forward.local"),
+        2,
+        "one per forwarded connection: {records:?}"
+    );
 }

@@ -210,6 +210,10 @@ const REQUIRED_FIXTURES: &[&str] = &[
     "tunnel.open.json",
     "tunnel.dynamic.json",
     "error.INVALID_ARGUMENT.dynamic_bind.json",
+    "tunnel.open_many.json",
+    "tunnel.open_many.partial.json",
+    "error.INVALID_ARGUMENT.tunnel_open_many_duplicate_bind.json",
+    "error.CONNECTION_FAILED.tunnel_open_many_all_or_nothing.json",
     "tunnel.list.json",
     "tunnel.close.json",
     "error.PERMISSION_DENIED.json",
@@ -796,6 +800,39 @@ fn golden_local_fixtures() {
         "{dynamic_bind}"
     );
     check("error.INVALID_ARGUMENT.dynamic_bind.json", dynamic_bind);
+
+    // `tunnel.open_many` (ADR-0070): two forwards on one listener address are
+    // refused before any connection, so — like the `-D` bind refusal just
+    // above — a brand-new sandbox with no identity and no host proves
+    // nothing downstream ever ran. `details.forward_index` names the second
+    // spec.
+    let (code, duplicate_bind) = no_identity.json(&[
+        "tunnel",
+        "open",
+        "irrelevant-host",
+        "-L",
+        "8080:localhost:1",
+        "-D",
+        "8080",
+        "--json",
+    ]);
+    assert_eq!(code, 255, "{duplicate_bind}");
+    assert_eq!(
+        duplicate_bind["command"], "tunnel.open_many",
+        "{duplicate_bind}"
+    );
+    assert_eq!(
+        duplicate_bind["error"]["code"], "INVALID_ARGUMENT",
+        "{duplicate_bind}"
+    );
+    assert_eq!(
+        duplicate_bind["error"]["details"]["forward_index"], 1,
+        "{duplicate_bind}"
+    );
+    check(
+        "error.INVALID_ARGUMENT.tunnel_open_many_duplicate_bind.json",
+        duplicate_bind,
+    );
 
     // `acl check` (`docs/CLI.md` §6.15, M5 plan Step 7 (8237375)) is local and
     // needs no identity (`Ops::from_env` only resolves paths), so a fresh,
@@ -3277,6 +3314,93 @@ fn golden_tunnel_fixtures() {
     let _ = dynamic_child.kill();
     let _ = dynamic_child.wait();
 
+    // `tunnel.open_many` (ADR-0070): a mix of all three modes on one
+    // connection is one envelope, `data.forwards[]` in command-line order.
+    let (many_local, many_dynamic, many_remote) = (free_port(), free_port(), free_port());
+    let (mut many_child, many_envelope) = spawn_tunnel_open(
+        &fleet,
+        &[
+            "-D".to_string(),
+            many_dynamic.to_string(),
+            "-R".to_string(),
+            format!("{many_remote}:localhost:1"),
+            "-L".to_string(),
+            format!("{many_local}:localhost:1"),
+        ],
+    );
+    assert_eq!(many_envelope["ok"], true, "{many_envelope}");
+    assert_eq!(
+        many_envelope["command"], "tunnel.open_many",
+        "{many_envelope}"
+    );
+    let modes: Vec<&str> = many_envelope["data"]["forwards"]
+        .as_array()
+        .expect("forwards array")
+        .iter()
+        .map(|f| f["mode"].as_str().expect("mode"))
+        .collect();
+    assert_eq!(modes, ["dynamic", "remote", "local"], "{many_envelope}");
+    check("tunnel.open_many.json", many_envelope);
+    let _ = many_child.kill();
+    let _ = many_child.wait();
+
+    // `--allow-partial`: the peer refuses the non-loopback `-R` (its message
+    // is a constant of the host), the other two stay open, and the refusal is
+    // an `ok: false` element in place.
+    let (partial_local, partial_dynamic) = (free_port(), free_port());
+    let (mut partial_child, partial) = spawn_tunnel_open(
+        &fleet,
+        &[
+            "-L".to_string(),
+            format!("{partial_local}:localhost:1"),
+            "-R".to_string(),
+            "0.0.0.0:19099:localhost:1".to_string(),
+            "-D".to_string(),
+            partial_dynamic.to_string(),
+            "--allow-partial".to_string(),
+        ],
+    );
+    assert_eq!(partial["ok"], true, "{partial}");
+    assert_eq!(partial["data"]["forwards"][1]["ok"], false, "{partial}");
+    assert_eq!(
+        partial["data"]["forwards"][1]["error"]["code"], "INVALID_ARGUMENT",
+        "{partial}"
+    );
+    check("tunnel.open_many.partial.json", partial);
+    let _ = partial_child.kill();
+    let _ = partial_child.wait();
+
+    // All-or-nothing, the default: a listener port someone else holds fails
+    // the call with that forward's code and `details.forward_index`, after
+    // the forward before it was closed again.
+    let busy = TcpListener::bind("127.0.0.1:0").expect("hold a port");
+    let busy_port = busy.local_addr().expect("busy address").port();
+    let first_port = free_port();
+    let (code, mut refused) = fleet.client.json(&[
+        "tunnel",
+        "open",
+        HOST_ALIAS,
+        "-L",
+        &format!("{first_port}:localhost:1"),
+        "-L",
+        &format!("{busy_port}:localhost:1"),
+        "--json",
+    ]);
+    assert_eq!(code, 255, "{refused}");
+    assert_eq!(refused["command"], "tunnel.open_many", "{refused}");
+    assert_eq!(refused["error"]["code"], "CONNECTION_FAILED", "{refused}");
+    assert_eq!(refused["error"]["details"]["forward_index"], 1, "{refused}");
+    TcpListener::bind(("127.0.0.1", first_port))
+        .unwrap_or_else(|e| panic!("the first forward was not closed again: {e}"));
+    // The OS's own words for "address in use" differ by platform; the
+    // fixture pins the shape around them.
+    refused["error"]["message"] = Value::String("bind 127.0.0.1:<port>: <os error>".into());
+    check(
+        "error.CONNECTION_FAILED.tunnel_open_many_all_or_nothing.json",
+        refused,
+    );
+    drop(busy);
+
     let (code, listed) = fleet.client.json(&["tunnels", "--json"]);
     assert_eq!(code, 0, "{listed}");
     assert_eq!(listed["data"]["tunnels"].as_array().map(Vec::len), Some(0));
@@ -3288,6 +3412,28 @@ fn golden_tunnel_fixtures() {
     assert_eq!(code, 0, "{closed}");
     assert_eq!(closed["data"]["closed"], false, "{closed}");
     check("tunnel.close.json", closed);
+}
+
+/// Spawn `qsh tunnel open box <forwards…> --json` against `fleet`, read its
+/// one envelope line and leave the process holding (the caller kills it).
+fn spawn_tunnel_open(fleet: &Fleet, forwards: &[String]) -> (std::process::Child, Value) {
+    let mut args: Vec<&str> = vec!["tunnel", "open", HOST_ALIAS];
+    args.extend(forwards.iter().map(String::as_str));
+    args.push("--json");
+    let mut command = fleet.client.command(&args);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn qsh tunnel open");
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("tunnel open stdout"));
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read the envelope line");
+    assert!(!line.trim().is_empty(), "qsh tunnel open printed nothing");
+    let envelope: Value =
+        serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("not JSON: {e}: {line:?}"));
+    (child, envelope)
 }
 
 /// Pick a free TCP port on loopback by binding `:0` and reading it back —

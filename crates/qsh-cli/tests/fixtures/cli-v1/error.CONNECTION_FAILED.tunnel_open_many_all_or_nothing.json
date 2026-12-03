@@ -1,0 +1,14 @@
+{
+  "command": "tunnel.open_many",
+  "error": {
+    "code": "CONNECTION_FAILED",
+    "details": {
+      "forward_index": 1
+    },
+    "message": "bind 127.0.0.1:<port>: <os error>",
+    "retryable": true
+  },
+  "ok": false,
+  "request_id": "<request_id>",
+  "schema": "qsh.cli/v1"
+}

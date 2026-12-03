@@ -1,0 +1,15 @@
+{
+  "command": "tunnel.open_many",
+  "error": {
+    "code": "INVALID_ARGUMENT",
+    "details": {
+      "first_forward_index": 0,
+      "forward_index": 1
+    },
+    "message": "forwards 0 and 1 listen on the same address; one `tunnel open` cannot bind it twice",
+    "retryable": false
+  },
+  "ok": false,
+  "request_id": "<request_id>",
+  "schema": "qsh.cli/v1"
+}

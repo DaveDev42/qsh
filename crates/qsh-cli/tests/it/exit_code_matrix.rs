@@ -64,6 +64,58 @@ struct Case<'a> {
     outcome: Outcome,
 }
 
+/// `qsh tunnel open host -L 21000:h:1 … -L 21032:h:1`: one forward over
+/// ADR-0070's cap of 32.
+const MANY_33: [&str; 3 + 33 * 2] = {
+    let mut args = ["-L"; 3 + 33 * 2];
+    args[0] = "tunnel";
+    args[1] = "open";
+    args[2] = HOST_ALIAS;
+    let mut i = 0;
+    while i < 33 {
+        args[3 + i * 2] = "-L";
+        args[4 + i * 2] = MANY_33_SPECS[i];
+        i += 1;
+    }
+    args
+};
+
+const MANY_33_SPECS: [&str; 33] = [
+    "21000:h:1",
+    "21001:h:1",
+    "21002:h:1",
+    "21003:h:1",
+    "21004:h:1",
+    "21005:h:1",
+    "21006:h:1",
+    "21007:h:1",
+    "21008:h:1",
+    "21009:h:1",
+    "21010:h:1",
+    "21011:h:1",
+    "21012:h:1",
+    "21013:h:1",
+    "21014:h:1",
+    "21015:h:1",
+    "21016:h:1",
+    "21017:h:1",
+    "21018:h:1",
+    "21019:h:1",
+    "21020:h:1",
+    "21021:h:1",
+    "21022:h:1",
+    "21023:h:1",
+    "21024:h:1",
+    "21025:h:1",
+    "21026:h:1",
+    "21027:h:1",
+    "21028:h:1",
+    "21029:h:1",
+    "21030:h:1",
+    "21031:h:1",
+    "21032:h:1",
+];
+
 /// QSH runtime failures always exit 255 (`docs/CLI.md` §4).
 const EXIT_RUNTIME_FAILURE: i32 = 255;
 
@@ -720,16 +772,12 @@ fn exit_codes_and_error_codes_are_identical_in_both_output_modes() {
             outcome: Outcome::Fails("PERMISSION_DENIED"),
         },
         Case {
-            // `-D` is implemented (ADR-0019); this row used to pin the P0
-            // stub's unconditional `UNSUPPORTED`. What still refuses
-            // before `Ops::tunnel_open`/`Ops::tunnel_dynamic` is even
-            // called (`main.rs`'s `run_tunnel_open_dynamic`) is giving
-            // `--dynamic` more than once — no peer round trip happens
-            // here either, for the same reason: included in this table
-            // anyway because it is exactly the kind of envelope-producing
-            // failure this matrix exists to pin (`docs/CLI.md` §6.9,
-            // M4 plan Step 6 (8237375), DoD 5).
-            name: "tunnel open: --dynamic given twice is INVALID_ARGUMENT",
+            // ADR-0070: several forwards in one `tunnel open` are one call on
+            // one connection, so the old "`--dynamic` more than once is
+            // refused" row is gone. What is still refused before any peer
+            // round trip is the same listener address twice
+            // (`docs/CLI.md` §6.9, ADR-0070 decision 1-6).
+            name: "tunnel open: the same -D listener twice is INVALID_ARGUMENT",
             sandbox: &fleet.client,
             args: &[
                 "tunnel",
@@ -738,9 +786,62 @@ fn exit_codes_and_error_codes_are_identical_in_both_output_modes() {
                 "--dynamic",
                 "1080",
                 "--dynamic",
-                "1081",
+                "1080",
             ],
             outcome: Outcome::Fails("INVALID_ARGUMENT"),
+        },
+        Case {
+            // All-or-nothing (ADR-0070 decision 2-3): the peer refuses the
+            // second forward, so the call fails as a whole, in both modes,
+            // with the refused forward's own code.
+            name: "tunnel open: many, a non-loopback -R refused by the peer fails the call",
+            sandbox: &fleet.client,
+            args: &[
+                "tunnel",
+                "open",
+                HOST_ALIAS,
+                "--local",
+                "18081:localhost:9",
+                "--remote",
+                "0.0.0.0:19001:localhost:9",
+            ],
+            outcome: Outcome::Fails("INVALID_ARGUMENT"),
+        },
+        Case {
+            // `--allow-partial` with nothing opened is the same failure.
+            name: "tunnel open: many --allow-partial with nothing opened fails the call",
+            sandbox: &fleet.client,
+            args: &[
+                "tunnel",
+                "open",
+                HOST_ALIAS,
+                "--remote",
+                "0.0.0.0:19002:localhost:9",
+                "--remote",
+                "0.0.0.0:19003:localhost:9",
+                "--allow-partial",
+            ],
+            outcome: Outcome::Fails("INVALID_ARGUMENT"),
+        },
+        Case {
+            name: "tunnel open: many, more than 32 forwards is INVALID_ARGUMENT",
+            sandbox: &fleet.client,
+            args: &MANY_33,
+            outcome: Outcome::Fails("INVALID_ARGUMENT"),
+        },
+        Case {
+            name: "tunnel open: many, a denied -R fails the call with PERMISSION_DENIED",
+            sandbox: &denied_client,
+            args: &[
+                "tunnel",
+                "open",
+                HOST_ALIAS,
+                "--remote",
+                "9000:localhost:9000",
+                "--remote",
+                "9001:localhost:9001",
+            ],
+            outcome: Outcome::Fails("PERMISSION_DENIED"),
         },
         Case {
             // `tunnel.close` is idempotent by contract (`docs/CLI.md`

@@ -389,12 +389,13 @@ fn local_tunnel_open_args() -> TunnelOpenArgs {
     TunnelOpenArgs {
         host: "box".to_string(),
         jump: Default::default(),
-        local: Some("8080:localhost:3000".to_string()),
-        remote: None,
+        local: vec![crate::cli::ForwardArg::new("8080:localhost:3000")],
+        remote: Vec::new(),
         dynamic: Vec::new(),
         wait: 0,
         supervise: 0,
         accept_hold: 0,
+        allow_partial: false,
     }
 }
 

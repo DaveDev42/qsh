@@ -1,0 +1,40 @@
+{
+  "command": "tunnel.open_many",
+  "data": {
+    "forwards": [
+      {
+        "actual_port": 0,
+        "bind": "127.0.0.1:<port>",
+        "dial_policy": "deny_host_local",
+        "index": 0,
+        "mode": "dynamic",
+        "ok": true,
+        "protocol": "socks5",
+        "tunnel_id": "<tunnel_id>"
+      },
+      {
+        "actual_port": 0,
+        "bind": "127.0.0.1:<port>",
+        "forward_to": "localhost:1",
+        "index": 1,
+        "mode": "remote",
+        "ok": true,
+        "tunnel_id": "<tunnel_id>"
+      },
+      {
+        "actual_port": 0,
+        "bind": "127.0.0.1:<port>",
+        "forward_to": "localhost:1",
+        "index": 2,
+        "mode": "local",
+        "ok": true,
+        "tunnel_id": "<tunnel_id>"
+      }
+    ],
+    "host": "box",
+    "supervised": false
+  },
+  "ok": true,
+  "request_id": "<request_id>",
+  "schema": "qsh.cli/v1"
+}

@@ -19,7 +19,7 @@ use qsh_proto::{
     SetupStepId, TrustAcceptData, TrustAddCaData, TrustAddData, TrustGrantData, TrustInviteData,
     TrustListData, TrustPeer, TrustRemoveData, TrustRenameData, TrustSetIrohData, TrustSetJumpData,
     TrustSetRendezvousData, TrustSetRoleData, TrustSshPreviewData, Tunnel, TunnelCloseData,
-    TunnelListData, VersionData,
+    TunnelListData, TunnelOpenMany, VersionData,
 };
 
 use crate::stderr_note;
@@ -1503,6 +1503,50 @@ pub fn print_dynamic_tunnel_open(tunnel: &DynamicTunnel) -> io::Result<()> {
         sanitize(&tunnel.host),
         sanitize(&tunnel.tunnel_id)
     )
+}
+
+/// Print the forwards of one `qsh tunnel open` call that carried several
+/// (`docs/CLI.md` §6.9, ADR-0070): one line each in command-line order, a
+/// failed one (`--allow-partial`) with its code and message in place of a
+/// tunnel id.
+pub fn print_tunnel_open_many(data: &TunnelOpenMany) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    for forward in &data.forwards {
+        let field = |value: &Option<String>| sanitize(value.as_deref().unwrap_or("-"));
+        if let (false, Some(error)) = (forward.ok, &forward.error) {
+            writeln!(
+                stdout,
+                "#{} failed: {} {} on {}",
+                forward.index,
+                error.code,
+                sanitize(&error.message),
+                sanitize(&data.host)
+            )?;
+            continue;
+        }
+        match forward.mode.as_deref() {
+            Some("dynamic") => writeln!(
+                stdout,
+                "#{} {} ({}, {}) on {} ({})",
+                forward.index,
+                field(&forward.bind),
+                field(&forward.protocol),
+                field(&forward.dial_policy),
+                sanitize(&data.host),
+                field(&forward.tunnel_id)
+            )?,
+            _ => writeln!(
+                stdout,
+                "#{} {} -> {} on {} ({})",
+                forward.index,
+                field(&forward.bind),
+                field(&forward.forward_to),
+                sanitize(&data.host),
+                field(&forward.tunnel_id)
+            )?,
+        }
+    }
+    Ok(())
 }
 
 /// Print the tunnel table (`qsh tunnels`, `docs/CLI.md` §6.9). Only ever

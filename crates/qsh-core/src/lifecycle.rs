@@ -51,6 +51,9 @@ pub struct TunnelFacts<'a> {
     pub mode: &'a str,
     /// Whether the tunnel runs under `--supervise`.
     pub supervise: bool,
+    /// The forward's position on the command line, set only for a call
+    /// with several forwards (ADR-0070 decision 3-5).
+    pub forward_index: Option<usize>,
 }
 
 /// Field order is the wire order: `lifecycle` is first.
@@ -75,6 +78,8 @@ struct Line<'a> {
     code: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forward_index: Option<usize>,
 }
 
 fn line(event: Event, process: Process) -> Line<'static> {
@@ -90,6 +95,7 @@ fn line(event: Event, process: Process) -> Line<'static> {
         supervise: None,
         code: None,
         cause: None,
+        forward_index: None,
     }
 }
 
@@ -145,6 +151,7 @@ pub fn tunnel_opened(tunnel: TunnelFacts<'_>) {
     record.tunnel_id = Some(tunnel.tunnel_id);
     record.mode = Some(tunnel.mode);
     record.supervise = Some(tunnel.supervise);
+    record.forward_index = tunnel.forward_index;
     emit(&record);
 }
 
@@ -157,6 +164,7 @@ pub fn tunnel_ended(tunnel: TunnelFacts<'_>, code: &str, cause: Option<&str>) {
     record.supervise = Some(tunnel.supervise);
     record.code = Some(code);
     record.cause = cause;
+    record.forward_index = tunnel.forward_index;
     emit(&record);
 }
 
