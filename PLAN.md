@@ -1,6 +1,6 @@
-# PLAN.md — M28: iroh relay route와 transport backend 경계
+# PLAN.md — M29: 한 `qsh tunnel open`에 forward 여럿
 
-M28은 2026-11-13 열었다(ADR-0061, `docs/ROADMAP.md` §7). 직전 M27 계획의 마지막 커밋은 `e06ba4a`이다. 이 파일의 live state는 §4의 M28 스텝이고, §0의 사람 몫, §1의 유지보수 확인, §3의 dave-environment 후속은 그대로 승계한다.
+M29는 2026-12-03 열었다(ADR-0070, `docs/ROADMAP.md` §7). 직전 M28 계획의 마지막 커밋은 `826db89f`이다. 이 파일의 live state는 §4의 M29 스텝이고, §0의 사람 몫, §1의 유지보수 확인, §3의 dave-environment 후속, §5의 M28 뒤 후속은 그대로 승계한다.
 
 이 파일과 `docs/ROADMAP.md`의 편집은 main 세션만 한다.
 
@@ -139,54 +139,25 @@ ADR-0059를 담은 태그가 나간 뒤에 한다. 라우터 포워딩 변경과
 - [x] MacMini의 listen을 은퇴시켰다(2026-11-13, dave-environment `81adfdf9`). serve는 Office 링크의 상대로 다시 띄웠다(`3b6d2ad4`, UPnP 매핑으로 Office→MacMini 직결).
 - [ ] Office의 신원을 Keychain으로 옮기며 새 키로 바꾼다(Dave). Office에서 `qsh init --key-store platform`으로 새 신원을 만들고, inventory의 `qsh_fingerprint_by_host.office`를 새 지문으로, `qsh_key_store_by_host.office`를 `platform`으로 고치고 vault의 옛 신원을 지운 뒤 macmini, Office 순으로 converge한다. 옛 pin은 converge가 지운다(dave-environment `cd9835e`).
 
-## 4. M28 스텝
+## 4. M29 스텝
 
-순서는 ADR-0061 결정 9대로 정리가 먼저다. 스텝 1~3은 동작 변화가 없어야 하고 기존 시험과 `crates/qsh-transport/tests/it/conformance.rs`가 그대로 초록이어야 한다. 각 스텝은 CLAUDE.md의 일곱 검사가 초록일 때 커밋한다.
+결정은 ADR-0070이다. 새 로직은 `qsh-core`의 `Ops`에 두고 `qsh-cli`는 clap과 렌더링만 한다(ADR-0070 결정 5). forward 하나짜리 호출은 모든 스텝에서 바이트 그대로여야 하고, 기존 fixture `tunnel.open.json`·`tunnel.dynamic.json`과 기존 시험이 그 증거다. 각 스텝은 CLAUDE.md의 일곱 검사가 초록일 때 커밋한다. 플랫폼 경로(소켓, listener)를 건드리므로 묶어서 PR 하나로 올려 전체 OS 매트릭스를 돌린다.
 
 ### 4.1 스텝
 
-- [x] **1. backend trait.** `5a225ca7`. trait(`mux.rs`의 `MuxConn`·`SendHalf`·`RecvHalf`)은 M14 (a)부터 있었다. 이 스텝은 `Connection::quinn()`을 없애고 conformance를 backend 매개변수 매크로로 넓혔다(exporter·상대 신원·datagram 추가). 남은 quinn·rustls 노출(endpoint 단의 quinn 코드 위치, `CertificateDer` re-export, `SocketSource::Virtual`의 `quinn::AsyncUdpSocket`)은 스텝 3이 맡는다. 원래 문안: `qsh-transport`의 연결 표면(연결, 양방향·단방향 스트림, datagram, TLS exporter, 상대 신원, 경로 정보, close, stats)을 trait으로 정의하고 quinn 구현을 그 뒤로 옮긴다. `Connection::quinn()`을 없앤다. `ConnBackend` enum이 있으면 trait 구현으로 바꾼다. conformance 시험이 backend를 매개변수로 받게 한다. 완료: 공개 표면에 quinn·rustls 타입 없음, 시험 초록.
-- [x] **2. `PeerAddr`.** `4a6616da`. `PeerAddr::{Socket, Keyed{key, path: Direct|Relay}}`, `Display`가 `SocketAddr`와 같아 fixture 무변경. 주소 없는 갈래는 admission 공용 버킷(결정 4 TODO). 원래 문안: `qsh-transport`에 `PeerAddr`(소켓 주소, 또는 키와 경로)를 두고 `qsh-core`의 admission·감사·ACL이 이 타입을 쓴다. 이 스텝에서는 소켓 주소 갈래만 생기므로 JSON과 감사 레코드는 바이트 단위로 같다. 완료: fixture 무변경, 시험 초록.
-- [x] **3. 오류 매핑과 arch.** `c064ceec`. `quinn_backend/{conn,error,config,socket,pipe,punch}`, 중립 `CertificateDer`(`Arc<[u8]>`), `SocketSource::Virtual`은 `test-support` feature 뒤, arch가 `iroh`·`iroh-base`·`iroh-relay`·`noq`·`noq-proto`를 막는다. `endpoint.rs`의 `Listener`·`Dialer`·`Incoming`이 아직 quinn을 직접 부르는 것은 스텝 4에서 backend별로 나눈다. 원래 문안: quinn·rustls 오류를 중립 오류로 바꾸는 코드를 quinn backend 모듈 안으로 모은다. `xtask arch`가 `qsh-core`·`qsh-cli`의 `iroh`·`noq` manifest 항목과 토큰을 막는다. 완료: `cargo xtask arch`가 새 규칙의 위반 시험을 갖고 초록.
-- [x] **4. iroh backend.** `d63feeb2`, `887f46d2`. `iroh_backend/{conn,endpoint,errors,key,size_guard}`, conformance를 quic·iroh 직결·in-process relay 세 쌍으로 돌린다. 서버가 미등록 클라이언트를 닫는 0x1001은 클라이언트에서 crypto 실패(quinn과 같은 분류), 키를 못 증명하는 서버는 `LocalRejected(Untrusted)`, pin에 없는 키는 handshake 전에 거절, `remote_address`는 `PeerAddr::Keyed`(`iroh:<fingerprint>`). `endpoint.rs`의 quinn 호출은 `quinn_backend/endpoint.rs`로. 릴리스 바이너리 +1.5 MB는 하한(아직 호출자가 없다), 스텝 5 뒤 다시 잰다. 남은 것: iroh endpoint는 아직 `Endpoint`/`Listener`와 별개 타입이고(route 층에서 합친다), iroh 연결은 keep-alive·idle 설정을 iroh 기본값으로 쓰며 `min_rtt`가 0이다(스텝 6에서 adaptive와 침묵 시한 확인). 원래 문안: 의존 `iroh`(기본 빌드, `platform-verifier`)를 `qsh-transport`에만 들인다. qsh 신원 키로 `SecretKey`를 만들고 EndpointId에서 qsh fingerprint를 계산한다. relay는 설정된 URL 하나에 고정하고 발견 게시와 조회는 끈다. pin 검증과 ADR-0060의 이름 결속은 handshake 직후 훅에서 한다. `cargo deny` 설정을 맞춘다. 완료: 로컬 relay(테스트용 in-process `iroh-relay`)를 거친 conformance 시험이 iroh backend로 초록.
-- [x] **5. 설정과 표면.** `7c35651e`, `279ce964`, `d5a9c1f1`, `b60d29f7`, `d5339cf7`. doctor 코드 넷과 `doctor.run`의 `iroh` 객체는 구현하지 않았고 `docs/CLI.md` §6.17에서도 뺐다(`cdb7cd63`, v0.104). relay 단계 진단은 `details.iroh.reason`이 맡는다. 원래 문안: 호스트 route 목록의 `iroh` 종류, pin의 선택 필드 relay URL, `serve`·`listen`의 iroh endpoint 설정(기본 끔)과 기본 relay URL. `qsh.cli/v1`과 감사 레코드는 additive 필드만(경로가 relay일 때). 사설 CA 모드와 `-J`의 iroh hop은 `UNSUPPORTED`. doctor 항목, `docs/CLI.md`, man 페이지(`cargo xtask man`), 새 fixture는 append-only로.
-- [x] **5b. route 선택: head start와 route 기억.** `7c35651e`(head start), `c9041703`, `fc39a9c3`(route 기억). 원래 문안: `[iroh].head_start_ms`(기본 1000, `0`이면 처음부터 나란히)와 pin별 route 기억(state의 `route-cache.json`, 내부 상태)을 `docs/CLI.md` §6.1 초안대로 둔다. iroh가 이기고 직결·펀칭이 시한까지 못 선 pin은 다음 dial과 recovery 재dial에서 iroh를 곧바로 시작하고 막힌 route를 건너뛴다. 건너뛴 route는 10분 뒤(연속 실패마다 두 배, 상한 1시간) iroh와 나란히 한 번 다시 본다. 로컬 주소 집합이나 기본 경로가 바뀌면 기억을 버린다. 완료: 직결이 blackhole인 시험망에서 두 번째 dial이 직결을 시도하지 않고 head start 없이 relay로 서는 시험, 쉬는 시간이 지난 뒤 한 번만 다시 시도하는 시험(가상 시계), 네트워크 변경으로 기억이 버려지는 시험, recovery 재dial 10회 동안 막힌 route 시도가 쉬는 시간 규칙을 넘지 않는 시험.
-- [x] **6. 역방향과 서버.** `279ce964`, `3fc09b88`, `45f00801`. 클라이언트 endpoint는 임의 iroh 키와 연결 안 신원 증명을 쓴다(`d5eb078c`, protocol §22.8, ADR-0061 개정 이력). 짧은 명령의 close 대기는 `0245579b`이 없앴다. 원래 문안: `qsh serve --to`의 등록 dial이 iroh route로 컨트롤러에 닿고, 컨트롤러(`listen`, 합친 endpoint 포함)가 iroh endpoint로 받는다. admission은 handshake 뒤 키 기준으로 판정한다. 완료: relay만 열린 시험망에서 정방향 `exec`·세션·resume과 역방향 등록·attach가 돈다.
-- **진행 방식(2026-11-13 Dave 요청으로 축약).** 스텝 5·5b·6은 바뀐 crate·모듈의 시험만 돌리고 단계별 검증 에이전트를 두지 않는다. 검사 일곱과 적대적 검증 한 번, 실망 측정(Office)은 릴리스 직전에 몰아서 한다. 스텝 7은 초안의 "(제안)" 표시를 걷고 구현과 다른 곳만 고친다. 더 줄여서(같은 날) Office 전환에 필요한 것만 이번 릴리스에 넣는다: `[iroh]` 설정, pin의 `routes`·`relay`·`key`와 `qsh trust iroh`, `--no-iroh`, client dial(주소 없는 iroh pin은 곧바로, 주소 있는 pin은 head start 경주), serve·listen의 iroh accept와 키 기준 admission, 감사 `peer_path`·`relay`. 릴리스 뒤로 미루는 것: route 기억(스텝 5b 후반), `serve --to` 등록의 iroh 경유, doctor 코드 넷과 `iroh` 객체, 연결에서 pin `key` 자동 채우기. 미룬 것은 CLI.md 초안에서 "(제안)"으로 남긴다. Office 전환(converge)을 마치고 링크가 정상이 되면 곧바로 미룬 것을 이어서 구현하고, 그때 M28을 닫는다.
-- [x] **7. 문서와 위협 모델.** `cdb7cd63`, `3c9d30bb`. 원래 문안: `docs/design/architecture.md`(backend 경계), `docs/design/protocol.md`(route 순서), `docs/design/threat-model.md`(relay 운영자와 TLS를 가로채는 망이 보는 것, 공용 relay의 rate limit), `docs/design/testing.md`, README.
-- [x] **8. 마감.** 결정 28 대응표는 §4.2 아래, CI와 fuzz-smoke는 `e4104530`에서 초록(Windows 빌드·macOS 시험·fuzz 락 보정 `08376a04`·`8a5fc5c6`·`e4104530`). 릴리스 태그는 `v0.7.0`이다(`v0.6.0`은 2026-11-11 M27까지로 이미 나갔다). 버전 올림 `652052bd`, 릴리스 노트 `df074ca4`.
+- [ ] **1. forward 집합 검증(순수 함수).** `qsh-core`에 forward 목록 검증을 둔다: 개수 상한 32, 같은 listener 주소 중복(`-L`·`-D`끼리, `-R`끼리, `listen_port = 0` 제외), `--supervise`·`--accept-hold`·`--wait`·`--allow-partial` 조합(ADR-0070 결정 1-5~1-8). 실패는 연결 전 `INVALID_ARGUMENT`이고 `details`에 0 기준 위치를 싣는다. 시험: `tunnel_forward_set_rejects_duplicate_listener_addresses`, `tunnel_forward_set_caps_at_32`와 조합 표.
+- [ ] **2. 한 연결 위 다중 forward와 전부-아니면-전무.** `Ops::tunnel_open_many_and_hold`가 연결 하나를 맺고 forward를 명령줄 순서로 연다. 하나라도 실패하면 이미 연 것을 닫고(listener close, `-R`은 `RemoteForwardClose`) 실패한 forward의 오류로 끝난다. `--allow-partial`이면 실패를 원소로 보고하고 나머지를 유지한다. 기존 `tunnel_open_and_hold`·`tunnel_dynamic_and_hold`와 연결·supervisor 부분을 공유한다. 시험: L2 상태 기계(닫는 순서, partial 보고), L3 `many_forwards_share_one_connection`.
+- [ ] **3. supervise와 재발행.** supervisor 하나가 재dial하고 새 carrier에서 `-R`을 forward마다 재발행한다(ADR-0023). 재발행에서 거절된 `-R`만 끝나고(`tunnel_ended`), 남은 forward가 없으면 holder가 끝난다. 연결 사건 진단 줄은 forward마다 내고 optional `forward_index`를 단다(결정 3-5). 시험: L4 `a_multi_forward_tunnel_resumes_all_forwards_after_one_blackhole`, `a_refused_remote_reissue_ends_only_that_forward`.
+- [ ] **4. CLI와 계약.** clap에서 `--local`/`--remote`/`--dynamic`을 반복 가능하게 하고 상호 배타를 푼다. `--allow-partial` 추가. forward가 둘 이상이면 `tunnel.open_many` 봉투(`data.forwards[]`), 하나면 기존 봉투. `qsh schema`에 `TunnelOpenMany`·`ForwardResult`. fixture 넷(`tunnel.open_many.json`, `tunnel.open_many.partial.json`, `error.INVALID_ARGUMENT.tunnel_open_many_duplicate_bind.json`, `error.CONNECTION_FAILED.tunnel_open_many_all_or_nothing.json`)을 더해 `REQUIRED_FIXTURES`에 등록하고 `capabilities.json`은 `QSH_UPDATE_FIXTURES=1`로 재생성해 diff를 리뷰한다. exit-code matrix에 새 시나리오. 인가 시험 `a_denied_remote_forward_does_not_change_the_other_forwards_decisions`와 forward마다 audit 레코드 하나.
+- [ ] **5. 수용 시험.** `tunnel_echo_under_load`의 다중 forward 판(forward 넷을 한 호출로 띄운 상태의 PTY echo p95)을 CI acceptance 집합에 더하고 CLAUDE.md의 acceptance 목록과 `.github/workflows/ci.yml`을 함께 고친다.
+- [ ] **6. 문서.** `docs/CLI.md` §2(op 목록, 인가 표)·§6.9(문법, 새 op와 봉투, `--allow-partial`)·§6.14(holder 수명), `docs/design/architecture.md`의 tunnel·supervise 절, `docs/design/testing.md` L6, `cargo xtask man`으로 man 재생성.
+- [ ] **7. 마감.** §4.2 대응표, PR 전체 매트릭스 초록, 릴리스 태그. `office` 캠페인(holder 넷을 하나로 합친 구성의 절전 복귀와 relay 홈 링크 수)은 §0으로 넘긴다.
 
-### 4.2 결정 28 (수용 기준)
+### 4.2 수용 기준
 
-1. 스텝 1~3 뒤에 wire, fixture, `capabilities.json`, 기존 시험 결과가 바뀌지 않았다.
-2. `qsh-core`와 `qsh-cli`는 quinn·rustls·iroh·noq를 이름으로 쓰지 않고, `xtask arch`가 이를 막는다.
-3. conformance 시험이 quinn과 iroh 두 backend에서 모두 초록이다.
-4. 직결 UDP가 막히고 relay만 열린 시험망에서 `iroh` route로 정방향 `exec`, 대화형 세션과 끊김 뒤 resume, `-L` 터널, `cp`가 돈다.
-5. 같은 시험망에서 역방향 등록과 attach가 돈다.
-6. iroh route에서도 pin이 다른 상대는 `AUTH_FAILED`로 거절되고(ADR-0060과 같은 결과), 사설 CA 모드와 `-J`의 iroh hop은 `UNSUPPORTED`다.
-7. 기본 route 목록에 `iroh`가 없는 설정은 relay에 한 번도 접속하지 않는다(시험으로 확인).
-8. 감사 레코드와 로그에 relay 경로가 구조적으로만 남고 payload는 없다.
-9. relay TLS가 OS 인증서 저장소로 검증된다(사설 루트를 신뢰 저장소에 넣은 시험 relay로 확인).
-10. 문서(스텝 7)와 man 페이지가 구현과 같다.
+ADR-0070 "구현이 갚아야 할 시험"의 L2·L3·L4·L6·인가·수용 항목이 근거 시험으로 충족되고, 문서와 man 페이지가 구현과 같다. 마감 때 항목마다 근거 시험이나 커밋을 대응표로 적는다.
 
-#### 결정 28 대응표 (2026-11-13)
-
-| 항목 | 판정 | 근거 |
-|---|---|---|
-| 1 스텝 1~3 무변경 | 충족 | `5a225ca7`·`4a6616da`·`c064ceec`에서 fixture·`crates/qsh-proto/proto`·`capabilities.json` diff 0, 기존 시험 초록 |
-| 2 이름 금지 | 충족 | `xtask/src/arch/tests.rs`의 `module_ban_flags_iroh_and_noq_paths_under_core_and_cli_src`, `run_flags_iroh_and_noq_dependencies_in_core_and_cli_manifests` |
-| 3 두 backend conformance | 충족 | `qsh-transport/tests/it/conformance.rs`의 `quic`·`iroh_direct`·relay 세 쌍 |
-| 4 relay 전용 망의 exec·세션·resume·`-L`·`cp` | 충족 | `iroh_relay_only::`(`exec_session_tunnel_and_cp_all_run_over_the_relay_alone`, `a_session_over_the_relay_resumes_after_a_break_with_identical_output`, `a_local_forward_over_the_relay_carries_bytes_both_ways`, `cp_up_and_down_over_the_relay_keeps_the_bytes`, `the_rig_has_no_direct_path_to_win`), `ae580b18` |
-| 5 역방향 등록과 attach | 충족 | `iroh_reverse::a_target_registers_over_the_relay_and_exec_runs_through_the_controller`, `iroh_reverse::a_relay_only_registration_carries_exec_and_an_attached_session` |
-| 6 다른 pin 거절, 사설 CA·`-J` 거부 | 충족 | `iroh_route::a_host_that_does_not_trust_the_client_is_auth_failed`, `iroh_route::a_key_that_is_not_the_pins_is_a_config_error_on_every_command`, `iroh_identity::`의 위조·재사용·누락 증명 거절, `iroh_route::a_jump_chain_cannot_open_an_iroh_only_hop_and_a_private_ca_cannot_take_the_route` |
-| 7 끈 설정은 relay 비접속 | 충족 | `iroh_route::a_disabled_route_contacts_no_relay_and_keeps_the_old_errors` |
-| 8 감사는 구조만 | 충족 | `audit::iroh_tests::`(`a_keyed_peer_record_names_its_path_and_relay`, `the_relay_field_drops_credentials_and_unparseable_urls` 등), fixture `audit.query.iroh_relay.json` |
-| 9 relay TLS는 OS 저장소 | 충족 | `iroh_backend::the_relay_certificate_is_verified_against_the_trust_store`(Linux·Windows·macOS 검증기) |
-| 10 문서와 man | 충족 | `cdb7cd63`·`3c9d30bb`·`ca11acd6`, `checked_in_man_pages_match_the_generator`, `cli_md_status_header_cites_only_sections_that_exist` |
-
-범위에서 뺀 것: doctor의 iroh 코드 넷과 `doctor.run`의 `iroh` 객체(계약에서도 뺐다, CLI.md v0.104). 시험으로 고정하지 못한 것: relay에서 직결로 승격하는 경로(실제 망 측정 항목, §4.3의 Office 측정).
-
-### 4.3 M28 뒤 후속 (범위 밖, 결정 대상)
+## 5. M28 뒤 후속 (범위 밖, 결정 대상)
 
 - [x] **Office 실망 측정.** 2026-11-14 `v0.8.0`에서 Office→MacMini 10/10 직결, 집→Office 0/10(relay). 원인 분석(Office NAT 완전 symmetric, qsh에 portmapper가 없었음)과 수치는 ADR-0064 개정 이력과 `docs/ROADMAP.md` §7 "M28 뒤 릴리스". 감사 `peer_path`는 admission 시점 값이라 승격 뒤에도 `relay`로 남는다(후속 아래).
 - [x] **감사 `peer_path`가 승격을 못 담는다.** ADR-0067(2026-11-15 Dave 결정)로 iroh 연결의 관찰 시작 경로와 relay↔직결 변경을 `connect`/`path` 레코드로 남긴다(`0ce3074e`, `ccd975cb`). v0.9.0에 실린다.

@@ -2,7 +2,7 @@
 
 **상태:** 확정. 구현과 어긋나는 내용을 발견하면 이 문서를 먼저 갱신한다. 개정 기록은 git 이력에 있다.
 
-**현재 위치:** P2(ADR-0050)의 마일스톤 여섯은 2026-11-11까지 모두 닫혔고(아래 §6 마감 노트), 그 뒤에 연 M27(listen과 serve를 한 endpoint에, ADR-0059)도 2026-11-11 닫혔다(§7). 2026-11-13 M28(iroh relay route와 transport backend 경계, ADR-0061)을 열고 같은 날 닫았다(§7). 릴리스 태그는 `v0.7.0`이고, 같은 날부터 이튿날까지 M28 후속 패치 `v0.7.1`·`v0.7.2`와 `v0.8.0`(ADR-0062~0065)이 나갔다(§7 M28 아래 "M28 뒤 릴리스"). 남은 후속은 `PLAN.md` §4.3에 있다. 남은 사람 몫은 `PLAN.md` §0, M27 뒤 dave-environment 후속은 `PLAN.md` §3에 있다.
+**현재 위치:** P2(ADR-0050)의 마일스톤 여섯은 2026-11-11까지 모두 닫혔고(아래 §6 마감 노트), 그 뒤에 연 M27(listen과 serve를 한 endpoint에, ADR-0059)도 2026-11-11 닫혔다(§7). 2026-11-13 M28(iroh relay route와 transport backend 경계, ADR-0061)을 열고 같은 날 닫았다(§7). 릴리스 태그는 `v0.7.0`이고, 같은 날부터 이튿날까지 M28 후속 패치 `v0.7.1`·`v0.7.2`와 `v0.8.0`(ADR-0062~0065)이 나갔다(§7 M28 아래 "M28 뒤 릴리스"). 2026-12-03 M29(한 `qsh tunnel open`에 forward 여럿, ADR-0070)를 열었다(§7). 진행 중인 마일스톤은 M29이고 스텝은 `PLAN.md` §4에 있다. M28 뒤 남은 후속은 `PLAN.md` §5, 남은 사람 몫은 `PLAN.md` §0, M27 뒤 dave-environment 후속은 `PLAN.md` §3에 있다.
 
 이 문서는 P0 MVP(M0~M10), P1(M11~M20), P2(M21~M26, ADR-0050)의 canonical 마일스톤 기록이다. 각 마일스톤의 "수용 기준"이 곧 완료 정의(Definition of Done)이고, 수용 기준을 통과하는 테스트나 시연 없이는 마일스톤을 닫지 않는다. SC 번호는 PRD §15 성공 기준의 순번이다(SC1: 신규 두 장비 5분 내 연결, SC2: 한 명령 접속, SC3: 네트워크 전환 ≥95% 유지/resume, SC4: resume 가능한 단절에서 output 무손실, SC5: client crash가 remote PTY를 죽이지 않음, SC6: 모든 privileged op의 ACL 추적성, SC7: 공개 beta 전 독립 보안 리뷰).
 
@@ -464,6 +464,13 @@ P2를 닫은 뒤 사용자가 연 마일스톤이다. §6.1의 원칙을 그대�
 - **범위:** 결정은 ADR-0061(승인됨)이다. 먼저 `qsh-transport`를 backend trait으로 정리해 quinn을 그 구현 하나로 두고(`Connection::quinn()` 제거), 소켓 주소 대신 `PeerAddr`를 감사·ACL·admission에 쓰고, backend별 오류 매핑을 각 backend 안에 가두고, `xtask arch`가 `qsh-core`·`qsh-cli`의 `iroh`·`noq` 이름을 막는다. 이 정리는 동작 변화 없이 착지한다. 그 위에 iroh backend를 더해 사용자가 route 목록에 `iroh`를 넣은 호스트와 iroh endpoint를 켠 `serve`·`listen`이 relay로 닿게 한다. 기본 relay는 n0 공용 relay의 고정 URL 하나이고 설정으로 바꾼다. 발견 게시는 하지 않는다. relay TLS는 OS 인증서 저장소로 검증한다. 사설 CA 모드와 `-J`의 iroh hop은 `UNSUPPORTED`다. 직결 경로, wire, 기본 route 목록은 바뀌지 않는다. 다른 백엔드(ut 등)는 범위 밖이다.
 - **크기:** 3~4ew(추정, 2026-11-13 결합도 조사 기준 3,500~5,000줄)
 - **수용 기준(결정 28):** `PLAN.md` §4.2의 항목이 모두 근거 시험이나 기록으로 충족될 때 닫는다.
+- **계획 문서.** M28 계획은 `826db89f`까지 `PLAN.md`에 있었다(2026-12-03 M29 계획으로 바뀜).
 - **마감 (2026-11-13).** 에이전트 몫이 모두 착지했다. backend 정리(`5a225ca7`·`4a6616da`·`c064ceec`), iroh backend(`d63feeb2`·`887f46d2`), 클라이언트 route(`7c35651e`), serve·listen의 iroh endpoint(`279ce964`·`d5a9c1f1`), 클라이언트 임의 키와 연결 안 신원 증명(`d5eb078c`, protocol §22.8, ADR-0061 개정 이력), route 기억(`c9041703`), pin key 채우기(`b60d29f7`), `details.iroh.reason`(`d5339cf7`), `serve --to`의 iroh 등록(`3fc09b88`), 짧은 명령의 close 대기 제거(`0245579b`), relay 전용 수용 시험(`ae580b18`), 문서(CLI.md v0.104, `cdb7cd63`). 결정 28의 열 항목은 `PLAN.md` §4.2 대응표에서 모두 충족이고, CI(run 43370250620, Windows 시간 시험 하나는 재실행에서 통과)와 fuzz-smoke는 `e4104530`에서 초록이다. doctor의 iroh 코드 넷과 `doctor.run`의 `iroh` 객체는 만들지 않고 계약에서도 뺐다. relay에서 직결로 올라가는 경로는 시험으로 고정하지 못했고 Office 실망 측정으로 확인한다. 릴리스는 `v0.7.0`이다(`652052bd`, `v0.6.0`은 M27까지).
 - **M28 뒤 릴리스 (2026-11-13~14, 마일스톤 밖).** 실망에서 드러난 문제를 패치 태그로 고쳤다. `v0.7.1`(`032e125a`): 한 state 디렉터리의 데몬 iroh endpoint를 하나로 묶는다(serve와 listen이 relay 홈을 두고 서로 밀어내던 문제, protocol §22.9), 데몬이 net report 실패 사이에도 공인 주소를 알린다(§22.10), Windows의 claim 보유자 표시. `v0.7.2`(`06dfeac2`, ADR-0062): relay 후보 목록과 자동 장애 전환(2026-11-13 aps1 relay 장애로 Office 링크가 끊긴 뒤). `v0.8.0`(`28ac5ff8`): 설정 파일 없이 장비가 닿는 기본값과 key만 있는 pin(ADR-0063), 데몬 endpoint의 공유기 포트 매핑(ADR-0064), server·client 개념 모델과 역방향의 fallback 강등(ADR-0065, 1단계 문서만), quinn 보안 권고 셋(`9fda5fee`). 실망: Office NAT는 주소·포트 의존 매핑과 필터링, 무작위 포트의 완전한 symmetric NAT이고(2160쌍 중 일치 0), v0.8.0에서 Office→MacMini는 10회 모두 직결(공유기 UPnP 외부 포트, 약 0.3초 뒤 승격), 집→Office는 집 쪽 클라이언트가 매핑을 열지 않아 relay에 머문다. 이 결과는 ADR-0064 개정 이력과 `PLAN.md` §4.3에 있다.
 
+### M29 — 한 `qsh tunnel open`에 forward 여럿
+
+- **범위:** 결정은 ADR-0070(승인됨)이다. `qsh tunnel open`이 `-L`/`-R`/`-D`를 반복해 받아 forward 여럿을 한 연결에 싣는다. forward가 둘 이상인 호출만 새 op `tunnel.open_many`(`data.forwards[]`)로 보고하고, forward 하나짜리 호출은 봉투·stderr·exit code가 바이트 그대로다. 기본은 전부-아니면-전무, `--allow-partial`이면 실패한 것만 빼고 유지한다. `--supervise`는 호출 전체에 하나이고 연결이 끊기면 forward 전부가 같이 멈추고 같이 재개한다. 인가는 forward마다 choke point를 지난다. wire와 capability는 바뀌지 않는다.
+- **동기:** 허브 peer 하나에 forward 넷을 쥔 `office`가 holder 넷, 연결 넷, relay 홈 링크 넷을 쓰고 절전 복귀마다 재연결을 네 번 한다.
+- **크기:** 1~1.5ew(추정)
+- **수용 기준:** ADR-0070 "구현이 갚아야 할 시험"의 L2·L3·L4·L6·인가·수용 항목이 근거 시험으로 충족되고, `docs/CLI.md` §2·§6.9·§6.14와 man 페이지가 구현과 같을 때 닫는다. 사람 캠페인(`office`에서 holder 넷을 하나로 합친 구성)은 닫는 조건이 아니라 `PLAN.md` §0으로 넘긴다.
