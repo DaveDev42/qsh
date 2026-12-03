@@ -539,6 +539,13 @@ const OP_FACES: &[OpFace] = &[
         man_file: "qsh-tunnels.1",
     },
     OpFace {
+        op: "tunnel.open_many",
+        marker: "TunnelOpenManyOp",
+        renderer: "print_tunnel_open_many",
+        cli_spelling: "qsh tunnel open",
+        man_file: "qsh-tunnel-open.1",
+    },
+    OpFace {
         op: "tunnel.open",
         marker: "TunnelOpenOp",
         renderer: "print_tunnel_open",

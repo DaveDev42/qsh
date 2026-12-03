@@ -54,8 +54,12 @@ use crate::tunnel::local::ForwardCarrier;
 use crate::tunnel::remote::RemoteForwardAcceptor;
 use crate::tunnel::{DynamicForwardHandle, LocalForwardError, LocalForwardHandle};
 
+mod forward_set;
+mod many;
 mod supervise;
-use supervise::{SuperviseEnd, SuperviseTask};
+pub use forward_set::MAX_FORWARDS_PER_CALL;
+pub use many::{TunnelManyHold, dynamic_open_req_from_spec, forward_open_req_from_spec};
+use supervise::{ForwardTag, SuperviseEnd, SuperviseTask};
 
 /// One [`Ops::tunnel_open_and_hold`] registration's close signal
 /// (M6 plan Step 2 (8237375)+3 검증 라운드 판정 ②/F2). The payload is a reply
@@ -101,6 +105,13 @@ impl Operation for TunnelListOp {
 pub struct TunnelCloseOp;
 impl Operation for TunnelCloseOp {
     const COMMAND: &'static str = "tunnel.close";
+}
+
+/// The `tunnel.open_many` operation: several forwards on one connection
+/// (ADR-0070).
+pub struct TunnelOpenManyOp;
+impl Operation for TunnelOpenManyOp {
+    const COMMAND: &'static str = "tunnel.open_many";
 }
 
 /// The `tunnel.dynamic` operation (`-D`, ADR-0019 decision 11).
@@ -410,6 +421,7 @@ struct LifecycleIds {
     tunnel_id: String,
     mode: String,
     supervise: bool,
+    forward_index: Option<usize>,
 }
 
 impl LifecycleIds {
@@ -418,6 +430,7 @@ impl LifecycleIds {
             tunnel_id: &self.tunnel_id,
             mode: &self.mode,
             supervise: self.supervise,
+            forward_index: self.forward_index,
         }
     }
 
@@ -530,6 +543,7 @@ impl TunnelHold {
             tunnel_id,
             mode,
             supervise: self.supervisor.is_some(),
+            forward_index: None,
         }
     }
 
@@ -1137,7 +1151,7 @@ impl Ops {
             }
         };
         let started = conn.runtime().block_on(async {
-            let wiring = supervise::Wiring::new(parts.initial, &recovery, accept_hold);
+            let mut wiring = supervise::Wiring::new(parts.initial, &recovery, accept_hold);
             let forward = LocalForwardHandle::start_supervised(spec, wiring.view()).await?;
             let task = supervise::spawn(
                 wiring,
@@ -1146,8 +1160,12 @@ impl Ops {
                     fingerprint,
                     require_dial_filter: false,
                     total,
-                    tunnel_id: forward.tunnel_id().to_string(),
-                    mode: "local",
+                    forwards: vec![ForwardTag::new(
+                        0,
+                        forward.tunnel_id().to_string(),
+                        "local",
+                        false,
+                    )],
                     recovery,
                     tuning,
                 },
@@ -1206,7 +1224,7 @@ impl Ops {
             }
         };
         let tunnel = remote_tunnel_dto(spec, &opened, host);
-        let (remote, handle) = supervise::RemoteTunnel::new(acceptor, open, &opened);
+        let (remote, handle) = supervise::RemoteSet::new(acceptor, vec![(0, open, opened.clone())]);
         let task = conn.runtime().block_on(async {
             let wiring = supervise::Wiring::new(parts.initial, &recovery, None);
             supervise::spawn(
@@ -1216,8 +1234,12 @@ impl Ops {
                     fingerprint,
                     require_dial_filter: false,
                     total,
-                    tunnel_id: opened.forward_id.clone(),
-                    mode: "remote",
+                    forwards: vec![ForwardTag::new(
+                        0,
+                        opened.forward_id.clone(),
+                        "remote",
+                        false,
+                    )],
                     recovery,
                     tuning,
                 },
@@ -1282,7 +1304,7 @@ impl Ops {
             }
         };
         let started = conn.runtime().block_on(async {
-            let wiring = supervise::Wiring::new(parts.initial, &recovery, accept_hold);
+            let mut wiring = supervise::Wiring::new(parts.initial, &recovery, accept_hold);
             let forward =
                 DynamicForwardHandle::start_supervised(bind, listen_port, wiring.view()).await?;
             let task = supervise::spawn(
@@ -1292,8 +1314,12 @@ impl Ops {
                     fingerprint,
                     require_dial_filter: true,
                     total,
-                    tunnel_id: forward.tunnel_id().to_string(),
-                    mode: "dynamic",
+                    forwards: vec![ForwardTag::new(
+                        0,
+                        forward.tunnel_id().to_string(),
+                        "dynamic",
+                        false,
+                    )],
                     recovery,
                     tuning,
                 },

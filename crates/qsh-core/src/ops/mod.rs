@@ -75,8 +75,10 @@ pub(crate) use trust::{cert_pem_op_error, check_cert_pem_size, validate_peer_lab
 
 pub use setup::SetupRunOp;
 pub use tunnel::{
-    TunnelCloseOp, TunnelDynamicOp, TunnelHold, TunnelListOp, TunnelOpenOp, parse_dynamic_forwards,
-    parse_local_forwards, parse_remote_forwards,
+    MAX_FORWARDS_PER_CALL, TunnelCloseOp, TunnelDynamicOp, TunnelHold, TunnelListOp,
+    TunnelManyHold, TunnelOpenManyOp, TunnelOpenOp, dynamic_open_req_from_spec,
+    forward_open_req_from_spec, parse_dynamic_forwards, parse_local_forwards,
+    parse_remote_forwards,
 };
 
 /// Everything a remote call needs to reach a pinned host: our identity,
