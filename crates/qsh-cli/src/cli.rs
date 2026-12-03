@@ -1057,64 +1057,54 @@ pub struct TunnelOpenArgs {
     pub jump: JumpFlagArgs,
 
     /// Local forward `[bind:]listen_port:host:host_port` — same grammar
-    /// as the interactive `-L` (`docs/CLI.md` §6.9). Exactly one of
-    /// `--local`/`--remote`/`--dynamic` is required.
+    /// as the interactive `-L` (`docs/CLI.md` §6.9). Repeatable and
+    /// mixable with `--remote`/`--dynamic` (ADR-0070): at least one forward
+    /// is required, and two or more share one connection.
     #[arg(
         short = 'L',
         long,
         value_name = "SPEC",
-        conflicts_with = "remote",
+        action = ArgAction::Append,
+        value_parser = parse_forward_arg,
         required_unless_present_any = ["remote", "dynamic"]
     )]
-    pub local: Option<String>,
+    pub local: Vec<ForwardArg>,
 
     /// Remote forward `[bind:]rport:host:hport` — same grammar as the
-    /// interactive `-R` (`docs/CLI.md` §6.9). Exactly one of
-    /// `--local`/`--remote`/`--dynamic` is required.
+    /// interactive `-R` (`docs/CLI.md` §6.9). Repeatable and mixable with
+    /// `--local`/`--dynamic` (ADR-0070).
     #[arg(
         short = 'R',
         long,
         value_name = "SPEC",
-        conflicts_with = "local",
+        action = ArgAction::Append,
+        value_parser = parse_forward_arg,
         required_unless_present_any = ["local", "dynamic"]
     )]
-    pub remote: Option<String>,
+    pub remote: Vec<ForwardArg>,
 
     /// SOCKS5 dynamic forwarding `[bind:]port`: open a SOCKS5 proxy on
     /// this machine and, for every CONNECT a SOCKS client sends it,
     /// forward to whatever destination that CONNECT names, as seen from
-    /// the peer (ADR-0019). Exactly one of `--local`/`--remote`/`--dynamic`
-    /// is required, and `--dynamic` conflicts with the other two — a
-    /// single `tunnel open` call opens exactly one listener.
-    ///
-    /// Still `Vec<String>`/`ArgAction::Append` so the value can be given
-    /// more than once on the command line, but only ever one listener is
-    /// meant to result: giving `--dynamic` twice is refused with
-    /// `INVALID_ARGUMENT` ("one listener per `tunnel open`"), not silently
-    /// collapsed to the first or last value.
+    /// the peer (ADR-0019). Repeatable and mixable with
+    /// `--local`/`--remote` (ADR-0070); at least one forward is required.
     ///
     /// There is no ACL check at open time: each CONNECT is authorized on
     /// the peer as `forward.local`, the same action `--local` uses.
     /// `DYNAMIC_FORWARD_ACL_NOTE` — "`-D` runs SOCKS5 on this machine and
     /// authorizes every CONNECT on the peer as `forward.local`;
-    /// `forward.socks` is never consulted." Works over both forward and
-    /// reverse routes (ADR-0020 decisions 1–3) — a reverse route relays
-    /// each CONNECT through this machine's resident `qsh listen` daemon,
-    /// with the same host-local address filter a forward route enforces.
-    /// The one refusal left is `UNSUPPORTED` before anything binds when
-    /// the connected route never negotiated `dial-filter.v1`; on a
-    /// reverse route the message names both possible causes (the
-    /// target's qsh may predate the capability, or this machine's own
-    /// `qsh listen` daemon may have started before this machine's own
-    /// upgrade) (`docs/CLI.md` §6.9).
+    /// `forward.socks` is never consulted." The one refusal left is
+    /// `UNSUPPORTED` before anything binds when the connection never
+    /// negotiated `dial-filter.v1` (`docs/CLI.md` §6.9).
     #[arg(
         short = 'D',
         long,
         value_name = "SPEC",
         action = ArgAction::Append,
-        conflicts_with_all = ["local", "remote"]
+        value_parser = parse_forward_arg,
+        required_unless_present_any = ["local", "remote"]
     )]
-    pub dynamic: Vec<String>,
+    pub dynamic: Vec<ForwardArg>,
 
     /// Milliseconds to keep retrying the initial route resolution while
     /// it answers the reverse-registration-stale branch. `0` (the
@@ -1135,7 +1125,8 @@ pub struct TunnelOpenArgs {
     /// with the connection (ADR-0023). `0` (the default) is today's
     /// behavior. Bound `0..=86400000`; above it is `INVALID_ARGUMENT`.
     /// Standalone `tunnel open` only; the interactive form has no such
-    /// flag. Full semantics: `docs/CLI.md` §6.9.
+    /// flag. One budget for the whole call, however many forwards it carries
+    /// (ADR-0070). Full semantics: `docs/CLI.md` §6.9.
     #[arg(long, value_name = "MS", default_value_t = 0)]
     pub supervise: u32,
 
@@ -1143,10 +1134,48 @@ pub struct TunnelOpenArgs {
     /// for up to this many milliseconds instead of refusing it at once
     /// (ADR-0023 decision 19), sending nothing for it until the tunnel's
     /// connection is back. `0` (the default) refuses at once. Needs a
-    /// nonzero `--supervise`; bound `0..=2000`; not valid with `--remote`.
+    /// nonzero `--supervise`; bound `0..=2000`; not valid when every forward is
+    /// `--remote`. One value for the whole call (ADR-0070).
     /// Full semantics: `docs/CLI.md` §6.9.
     #[arg(long, value_name = "MS", default_value_t = 0)]
     pub accept_hold: u32,
+
+    /// With two or more forwards: keep the ones that opened when another
+    /// fails, and report the failure as an `ok: false` element, instead of
+    /// closing everything and failing (ADR-0070 decision 2-4). Ignored for
+    /// a single forward.
+    #[arg(long)]
+    pub allow_partial: bool,
+}
+
+/// One `-L`/`-R`/`-D` value of `qsh tunnel open`, stamped with its place on
+/// the command line. The three flags are separate vectors, so the stamp is
+/// what lets the forwards be put back in the order they were typed
+/// (ADR-0070 decision 2-1: `forwards[i].index`). clap calls the value
+/// parser once per occurrence, in command-line order.
+#[derive(Debug, Clone)]
+pub struct ForwardArg {
+    /// Position among the values parsed so far in this process.
+    pub seq: usize,
+    /// The spec as typed.
+    pub spec: String,
+}
+
+impl ForwardArg {
+    /// A value as if it had been parsed now.
+    pub fn new(spec: impl Into<String>) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        Self {
+            seq: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            spec: spec.into(),
+        }
+    }
+}
+
+/// clap value parser for `-L`/`-R`/`-D` of `qsh tunnel open`: the grammar
+/// is checked by `qsh-core` after parsing, so the error names the flag.
+fn parse_forward_arg(value: &str) -> Result<ForwardArg, String> {
+    Ok(ForwardArg::new(value))
 }
 
 /// Arguments of `qsh exec`.

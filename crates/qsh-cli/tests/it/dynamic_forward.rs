@@ -142,13 +142,15 @@ fn tunnel_open_dynamic_json_emits_one_envelope_then_holds() {
         .unwrap_or_else(|e| panic!("port {port} was not re-bindable after the holder exited: {e}"));
 }
 
-/// `--dynamic` conflicts with `--local`/`--remote` at the clap layer (a
-/// usage error, exit `2`, nothing on stdout in either mode) — `cli.rs`'s
-/// own unit tests already cover every flag-order combination; this is the
-/// one black-box check that a real process agrees, plus the zero-resource
-/// proof clap's own parser cannot give.
+/// `--dynamic` still conflicts with `--wait` at the clap layer (a usage
+/// error, exit `2`, nothing on stdout in either mode), and no longer with
+/// `--local`/`--remote` (ADR-0070 decision 1-4): that mix is one
+/// `tunnel.open_many` call, which here fails on the unknown host, after the
+/// request was parsed and validated. This is the one black-box check that a
+/// real process agrees, plus the zero-resource proof clap's own parser
+/// cannot give.
 #[test]
-fn tunnel_open_dynamic_rejects_local_and_remote_together() {
+fn tunnel_open_dynamic_conflicts_with_wait_but_mixes_with_local() {
     let sandbox = Sandbox::initialized();
     let port = free_port();
 
@@ -158,8 +160,8 @@ fn tunnel_open_dynamic_rejects_local_and_remote_together() {
         "box",
         "--dynamic",
         &port.to_string(),
-        "--local",
-        "8080:localhost:80",
+        "--wait",
+        "1000",
     ]);
     assert_eq!(exit_code(&out), EXIT_USAGE, "{out:?}");
     assert!(
@@ -170,39 +172,56 @@ fn tunnel_open_dynamic_rejects_local_and_remote_together() {
 
     TcpListener::bind(("127.0.0.1", port))
         .unwrap_or_else(|e| panic!("port {port} was not re-bindable after the usage error: {e}"));
+
+    let (code, envelope) = sandbox.json(&[
+        "tunnel",
+        "open",
+        "box",
+        "--dynamic",
+        &port.to_string(),
+        "--local",
+        "8080:localhost:80",
+        "--json",
+    ]);
+    assert_eq!(code, EXIT_RUNTIME_FAILURE, "{envelope}");
+    assert_eq!(envelope["command"], "tunnel.open_many", "{envelope}");
+    assert_eq!(envelope["error"]["code"], "HOST_NOT_FOUND", "{envelope}");
+    TcpListener::bind(("127.0.0.1", port))
+        .unwrap_or_else(|e| panic!("port {port} was not re-bindable after the refusal: {e}"));
 }
 
-/// `--dynamic` given twice parses fine at the clap layer
-/// (`ArgAction::Append`) but is refused by `Ops` with `INVALID_ARGUMENT`
-/// ("one listener per `tunnel open`", ADR-0019 decision 1) before either
-/// spec is even looked at — no host needs to exist for this refusal to
-/// fire.
+/// `--dynamic` given twice is a two-forward call now (ADR-0070 decision 1-4:
+/// the old "one listener per `tunnel open`" refusal is gone). The same
+/// listener address twice is refused with `INVALID_ARGUMENT` before any
+/// connection, under the `tunnel.open_many` command — no host needs to
+/// exist for this refusal to fire.
 #[test]
-fn tunnel_open_dynamic_given_twice_is_invalid_argument() {
+fn tunnel_open_dynamic_given_twice_on_one_port_is_invalid_argument() {
     let sandbox = Sandbox::initialized();
-    let port_a = free_port();
-    let port_b = free_port();
+    let port = free_port();
 
     let args = [
         "tunnel",
         "open",
         "box",
         "--dynamic",
-        &port_a.to_string(),
+        &port.to_string(),
         "--dynamic",
-        &port_b.to_string(),
+        &port.to_string(),
         "--json",
     ];
     let (code, envelope) = sandbox.json(&args);
     assert_eq!(code, EXIT_RUNTIME_FAILURE, "{envelope}");
     assert_eq!(envelope["ok"], false, "{envelope}");
-    assert_eq!(envelope["command"], "tunnel.dynamic", "{envelope}");
+    assert_eq!(envelope["command"], "tunnel.open_many", "{envelope}");
     assert_eq!(envelope["error"]["code"], "INVALID_ARGUMENT", "{envelope}");
+    assert_eq!(
+        envelope["error"]["details"]["forward_index"], 1,
+        "{envelope}"
+    );
 
-    for port in [port_a, port_b] {
-        TcpListener::bind(("127.0.0.1", port))
-            .unwrap_or_else(|e| panic!("port {port} was not re-bindable after the refusal: {e}"));
-    }
+    TcpListener::bind(("127.0.0.1", port))
+        .unwrap_or_else(|e| panic!("port {port} was not re-bindable after the refusal: {e}"));
 }
 
 /// A non-loopback `bind:` is refused before a connection is even dialed

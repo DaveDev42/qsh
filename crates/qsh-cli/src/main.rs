@@ -59,9 +59,9 @@ use qsh_core::{
     SessionReadOp, SessionResizeOp, SessionWriteOp, SetupEnv, SetupRunOp, TrustAcceptOp,
     TrustAddCaOp, TrustAddOp, TrustAllowOp, TrustDenyOp, TrustInviteOp, TrustListOp, TrustRemoveOp,
     TrustRenameOp, TrustSetIrohOp, TrustSetJumpOp, TrustSetRendezvousOp, TrustSetRoleOp,
-    TrustSshPreviewOp, TunnelCloseOp, TunnelDynamicOp, TunnelListOp, TunnelOpenOp, VersionOp,
-    cert_file_fingerprint_conflict, normalize_invite_code, parse_dynamic_forwards,
-    read_cert_file_arg, resolve_invite_code_source,
+    TrustSshPreviewOp, TunnelCloseOp, TunnelDynamicOp, TunnelListOp, TunnelOpenManyOp,
+    TunnelOpenOp, VersionOp, cert_file_fingerprint_conflict, normalize_invite_code,
+    parse_dynamic_forwards, read_cert_file_arg, resolve_invite_code_source,
     trust::{ADDRESS_PORT_ASSUMED_NOTICE, normalize_peer_address, suggested_peer_label},
 };
 use qsh_proto::{
@@ -72,7 +72,8 @@ use qsh_proto::{
     SessionResizeReq, SessionWriteReq, SetupRole, SetupRunReq, SetupStatus, SetupStepId,
     TrustAcceptReq, TrustAddCaReq, TrustAddReq, TrustAllowReq, TrustDenyReq, TrustInviteReq,
     TrustRenameReq, TrustSetIrohReq, TrustSetJumpReq, TrustSetRendezvousReq, TrustSetRoleReq,
-    TrustSshPreviewReq, TunnelCloseReq, TunnelDynamicReq, TunnelListReq, TunnelOpenReq,
+    TrustSshPreviewReq, TunnelCloseReq, TunnelDynamicReq, TunnelListReq, TunnelOpenManyReq,
+    TunnelOpenReq,
 };
 use serde::Serialize;
 use tracing_subscriber::EnvFilter;
@@ -1827,9 +1828,9 @@ fn remote_exit_code_to_process_exit(remote: i32) -> i32 {
 /// fail-closed backstop rather than a trusted invariant, exactly like the
 /// inline match this replaced.
 fn build_tunnel_open_request(args: &TunnelOpenArgs) -> Result<TunnelOpenReq, OpError> {
-    let (mode, spec_str) = match (&args.local, &args.remote) {
-        (Some(spec), None) => ("local", spec),
-        (None, Some(spec)) => ("remote", spec),
+    let (mode, spec_str) = match (args.local.as_slice(), args.remote.as_slice()) {
+        ([spec], []) => ("local", &spec.spec),
+        ([], [spec]) => ("remote", &spec.spec),
         _ => {
             return Err(OpError::new(
                 ErrorCode::InvalidArgument,
@@ -1897,33 +1898,23 @@ fn nonzero(ms: u32) -> Option<u32> {
 ///   §2.2), and a success line followed by a failure line would break
 ///   every parser of it.
 fn run_tunnel_open(cli: &Cli, ops: &Ops, args: &TunnelOpenArgs) -> i32 {
-    // `--dynamic` is checked before anything else here: clap's
-    // `conflicts_with_all` on it (`cli.rs`'s `TunnelOpenArgs`) already
-    // rules out combining it with `--local`/`--remote` as a usage error
-    // (exit `2`) during argument parsing, so by the time this function
-    // runs, `--dynamic` present implies `--local`/`--remote` are both
-    // absent. `Vec<String>`/`ArgAction::Append` still lets `--dynamic` be
-    // given more than once on the command line — clap has no way to
-    // reject that at parse time without losing the ability to give it
-    // once — so this is the one place "one listener per `tunnel open`"
-    // (ADR-0019 decision 1) is enforced — right here in `qsh-cli`
-    // (`run_tunnel_open_dynamic` below), as an `INVALID_ARGUMENT` raised
-    // before `Ops::tunnel_dynamic` is ever called, not an `Ops`-layer
-    // check: `Ops::tunnel_dynamic` takes one already-parsed spec and
-    // never sees how many times `--dynamic` appeared on the command
-    // line.
+    // Two or more forwards, whatever their mix, are one call on one
+    // connection (ADR-0070); one forward takes the paths below, whose
+    // requests, envelopes and exit codes are unchanged.
+    let forwards = tunnel_forwards_in_order(args);
+    if forwards.len() >= 2 {
+        return run_tunnel_open_many(cli, ops, args, &forwards);
+    }
     if !args.dynamic.is_empty() {
         return run_tunnel_open_dynamic(cli, ops, args);
     }
     // Exactly one of `--local`/`--remote` is expected here: clap's
-    // `conflicts_with`/`required_unless_present_any` on both flags
-    // (`cli.rs`'s `TunnelOpenArgs`) already rule out both `None` and
-    // both `Some` as usage errors before argument parsing even finishes
-    // (the third option, `--dynamic`, was just ruled out above). The `_`
-    // arm below is a fail-closed backstop rather than a trusted
-    // invariant: if that guarantee ever slips — a future flag change, a
-    // clap upgrade that loosens a constraint — this refuses the command
-    // with `INVALID_ARGUMENT` instead of panicking or guessing a mode.
+    // `required_unless_present_any` (`cli.rs`'s `TunnelOpenArgs`) rules
+    // out no forward at all, and the count above rules out several (the
+    // `--dynamic` single was just taken). The `_` arm of
+    // `build_tunnel_open_request` is a fail-closed backstop rather than a
+    // trusted invariant: it refuses the command with `INVALID_ARGUMENT`
+    // instead of panicking or guessing a mode.
     let request = match build_tunnel_open_request(args) {
         Ok(request) => request,
         Err(err) => return report_error(cli, TunnelOpenOp::COMMAND, &err),
@@ -1964,17 +1955,8 @@ fn run_tunnel_open(cli: &Cli, ops: &Ops, args: &TunnelOpenArgs) -> i32 {
 /// `Ops::tunnel_dynamic` and rendered as a [`qsh_proto::DynamicTunnel`]
 /// (no `forward_to`) instead of a [`qsh_proto::Tunnel`].
 fn run_tunnel_open_dynamic(cli: &Cli, ops: &Ops, args: &TunnelOpenArgs) -> i32 {
-    if args.dynamic.len() > 1 {
-        return report_error(
-            cli,
-            TunnelDynamicOp::COMMAND,
-            &OpError::new(
-                ErrorCode::InvalidArgument,
-                "one listener per `tunnel open`: --dynamic was given more than once",
-            ),
-        );
-    }
-    let specs = match parse_dynamic_forwards(&args.dynamic) {
+    let dynamic_specs: Vec<String> = args.dynamic.iter().map(|d| d.spec.clone()).collect();
+    let specs = match parse_dynamic_forwards(&dynamic_specs) {
         Ok(specs) => specs,
         Err(err) => return report_error(cli, TunnelDynamicOp::COMMAND, &err),
     };
@@ -2020,6 +2002,151 @@ fn run_tunnel_open_dynamic(cli: &Cli, ops: &Ops, args: &TunnelOpenArgs) -> i32 {
     hold.announce_opened();
     stderr_note!("qsh tunnel open: holding; press Ctrl-C to close");
     hold_tunnel(hold, shutdown)
+}
+
+/// The kind of one `tunnel open` forward flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForwardFlag {
+    Local,
+    Remote,
+    Dynamic,
+}
+
+/// Every `-L`/`-R`/`-D` of a `tunnel open` call in the order it was typed
+/// (`cli.rs`'s `ForwardArg` stamp).
+fn tunnel_forwards_in_order(args: &TunnelOpenArgs) -> Vec<(ForwardFlag, &str)> {
+    let mut all: Vec<(usize, ForwardFlag, &str)> = Vec::new();
+    for (flag, values) in [
+        (ForwardFlag::Local, &args.local),
+        (ForwardFlag::Remote, &args.remote),
+        (ForwardFlag::Dynamic, &args.dynamic),
+    ] {
+        all.extend(values.iter().map(|v| (v.seq, flag, v.spec.as_str())));
+    }
+    all.sort_by_key(|(seq, _, _)| *seq);
+    all.into_iter()
+        .map(|(_, flag, spec)| (flag, spec))
+        .collect()
+}
+
+/// The `tunnel.open_many` request for two or more forwards. Parsing lives
+/// in `qsh-core` (`parse_local_forwards` and friends); this only shuttles
+/// the parsed halves, and names the forward a bad spec was in
+/// (`details.forward_index`).
+fn build_tunnel_open_many_request(
+    args: &TunnelOpenArgs,
+    forwards: &[(ForwardFlag, &str)],
+) -> Result<TunnelOpenManyReq, OpError> {
+    let mut parsed = Vec::with_capacity(forwards.len());
+    for (index, (flag, spec)) in forwards.iter().enumerate() {
+        let owned = (*spec).to_string();
+        let one = std::slice::from_ref(&owned);
+        let opened = match flag {
+            ForwardFlag::Local => qsh_core::parse_local_forwards(one).map(|specs| {
+                specs
+                    .iter()
+                    .map(|s| {
+                        qsh_core::forward_open_req_from_spec(
+                            qsh_proto::wire::ForwardDirection::Local,
+                            s,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }),
+            ForwardFlag::Remote => qsh_core::parse_remote_forwards(one).map(|specs| {
+                specs
+                    .iter()
+                    .map(|s| {
+                        qsh_core::forward_open_req_from_spec(
+                            qsh_proto::wire::ForwardDirection::Remote,
+                            s,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }),
+            ForwardFlag::Dynamic => parse_dynamic_forwards(one).map(|specs| {
+                specs
+                    .iter()
+                    .map(qsh_core::dynamic_open_req_from_spec)
+                    .collect::<Vec<_>>()
+            }),
+        };
+        let mut opened = opened.map_err(|err| {
+            let details = serde_json::json!({ "forward_index": index });
+            err.with_details(details)
+        })?;
+        parsed.append(&mut opened);
+    }
+    Ok(TunnelOpenManyReq {
+        host: args.host.clone(),
+        forwards: parsed,
+        wait_ms: nonzero(args.wait),
+        supervise_ms: nonzero(args.supervise),
+        accept_hold_ms: nonzero(args.accept_hold),
+        allow_partial: args.allow_partial,
+    })
+}
+
+/// `qsh tunnel open <host> -L … -R … -D …` with two or more forwards: one
+/// connection, one `tunnel.open_many` envelope, then hold (ADR-0070). The
+/// same two-phase shape as [`run_tunnel_open`].
+fn run_tunnel_open_many(
+    cli: &Cli,
+    ops: &Ops,
+    args: &TunnelOpenArgs,
+    forwards: &[(ForwardFlag, &str)],
+) -> i32 {
+    let request = match build_tunnel_open_many_request(args, forwards) {
+        Ok(request) => request,
+        Err(err) => return report_error(cli, TunnelOpenManyOp::COMMAND, &err),
+    };
+    let hold = match ops.tunnel_open_many(request) {
+        Ok(hold) => hold,
+        Err(err) => return report_error(cli, TunnelOpenManyOp::COMMAND, &err),
+    };
+    let shutdown = if args.supervise == 0 {
+        None
+    } else {
+        TunnelShutdown::arm(&hold.runtime_handle())
+    };
+    let rendered = if cli.wants_json() {
+        match serde_json::to_value(hold.data()) {
+            Ok(value) => emit(Envelope::success(TunnelOpenManyOp::COMMAND, value).print()),
+            Err(err) => {
+                stderr_note!("qsh: failed to encode result: {err}");
+                EXIT_IO_FAILURE
+            }
+        }
+    } else {
+        emit(human::print_tunnel_open_many(hold.data()))
+    };
+    if rendered != 0 {
+        return rendered;
+    }
+    if let Err(err) = io::stdout().flush() {
+        stderr_note!("qsh: failed to write output: {err}");
+        return EXIT_IO_FAILURE;
+    }
+    hold.announce_opened();
+    stderr_note!("qsh tunnel open: holding; press Ctrl-C to close");
+    let ended = match shutdown {
+        Some(shutdown) => hold.hold_until(shutdown.wait()),
+        None => Some(hold.hold()),
+    };
+    console_shutdown_finished();
+    match ended {
+        Some(err) => {
+            if let Err(io_err) = human::print_error(&err) {
+                stderr_note!("qsh tunnel open: failed to write output: {io_err}");
+            }
+            EXIT_RUNTIME_FAILURE
+        }
+        None => {
+            stderr_note!("qsh tunnel open: shutting down");
+            qsh_core::lifecycle::shutting_down(qsh_core::lifecycle::Process::Tunnel);
+            0
+        }
+    }
 }
 
 /// SIGINT and SIGTERM, registered on the tunnel's own runtime. On Windows the
@@ -3154,6 +3281,9 @@ fn command_name(cli: &Cli) -> &'static str {
         Command::Session(SessionCmd::Resize { .. }) => SessionResizeOp::COMMAND,
         Command::Session(SessionCmd::Close { .. }) => SessionCloseOp::COMMAND,
         Command::Sessions { .. } => SessionListOp::COMMAND,
+        Command::Tunnel(TunnelCmd::Open(args)) if tunnel_forwards_in_order(args).len() >= 2 => {
+            TunnelOpenManyOp::COMMAND
+        }
         Command::Tunnel(TunnelCmd::Open(args)) if !args.dynamic.is_empty() => {
             TunnelDynamicOp::COMMAND
         }

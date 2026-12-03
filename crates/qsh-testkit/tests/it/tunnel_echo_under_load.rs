@@ -328,22 +328,43 @@ impl Measured {
 /// session whose child is the next one `pipes` makes. The caller closes
 /// `session`.
 pub(super) async fn measure_saturated_echo(session: &mut Session, pipes: &PipeFactory) -> Measured {
+    measure_saturated_echo_over(session, pipes, 1).await
+}
+
+/// [`measure_saturated_echo`] with `forwards` saturating `-L` forwards on the
+/// one connection (the shape one `qsh tunnel open -L … -L …` call produces,
+/// ADR-0070): every one of them floods host-to-client while the echo rounds
+/// are timed.
+pub(super) async fn measure_saturated_echo_over(
+    session: &mut Session,
+    pipes: &PipeFactory,
+    forwards: usize,
+) -> Measured {
     let connection = session.connection().clone();
 
     // The saturating -L forward's destination: a source that floods the
     // *host's* send scheduler with tunnel bulk (see the module doc's
     // "Saturation direction" — this is the direction that actually
     // exercises PRIORITY_TUNNEL vs. PRIORITY_SESSION_DATA arbitration).
-    let (flood, flood_done) = FloodServer::start().await.expect("bind flood source");
-    let forward = LocalForwardHandle::start(
-        &ephemeral_local_spec("127.0.0.1", flood.addr().port()),
-        connection.clone(),
-    )
-    .await
-    .expect("bind saturating local forward");
-
     let stop = Arc::new(AtomicBool::new(false));
-    let drain_task = tokio::spawn(drain_flood(forward.local_addr(), Arc::clone(&stop)));
+    let mut floods = Vec::new();
+    let mut handles = Vec::new();
+    let mut drains = Vec::new();
+    for _ in 0..forwards {
+        let (flood, flood_done) = FloodServer::start().await.expect("bind flood source");
+        let forward = LocalForwardHandle::start(
+            &ephemeral_local_spec("127.0.0.1", flood.addr().port()),
+            connection.clone(),
+        )
+        .await
+        .expect("bind saturating local forward");
+        drains.push(tokio::spawn(drain_flood(
+            forward.local_addr(),
+            Arc::clone(&stop),
+        )));
+        floods.push((flood, flood_done));
+        handles.push(forward);
+    }
 
     // The PTY-echo stand-in, opened the production way — `Session::attach`
     // is what applies `PRIORITY_SESSION_DATA` (`open_data_link`), same as
@@ -435,11 +456,17 @@ pub(super) async fn measure_saturated_echo(session: &mut Session, pipes: &PipeFa
     }
 
     stop.store(true, Ordering::Relaxed);
-    let drained_bytes = drain_task.await.expect("drain task");
-    let flood_bytes = flood_done.await.unwrap_or(0);
+    let mut drained_bytes = 0;
+    for drain in drains {
+        drained_bytes += drain.await.expect("drain task");
+    }
+    let mut flood_bytes = 0;
+    for (_flood, done) in floods {
+        flood_bytes += done.await.unwrap_or(0);
+    }
 
     attached.finish();
-    drop(forward);
+    drop(handles);
     Measured {
         margins_ms,
         rtts_ms,
@@ -488,5 +515,26 @@ async fn tunnel_saturated_pty_echo_p95_under_measured_rtt_plus_10ms() {
         eprintln!("injected delay {inject_ms}ms: p95 and sample-count gates not applied");
         return;
     }
+    measured.assert_gates(&report);
+}
+
+/// ADR-0070 acceptance: four saturating forwards on one connection (what a
+/// four-`-L` `tunnel open` call carries) must not push the PTY echo past
+/// the same bound as one. Per-forward queues share the connection's
+/// priority bands, so more bulk streams must not lengthen the echo path.
+#[tokio::test(flavor = "multi_thread")]
+async fn four_forwards_saturated_pty_echo_p95_under_measured_rtt_plus_10ms() {
+    if !gate_requested() {
+        skip();
+        return;
+    }
+    let h = LoopbackHarness::start().await;
+    let mut session = h.session().await;
+    let measured = measure_saturated_echo_over(&mut session, &h.pipes, 4).await;
+    session.close();
+    h.shutdown().await;
+
+    let report = measured.report();
+    eprintln!("four_forwards_saturated_pty_echo_p95_under_measured_rtt_plus_10ms: {report}");
     measured.assert_gates(&report);
 }

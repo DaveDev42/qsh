@@ -343,6 +343,8 @@ jobs:
       - run: cargo nextest run -p qsh-testkit --test it -E 'test(/^tunnel_throughput::/)'
         env:
           QSH_ACCEPTANCE_STRICT: 1
+      # Includes `four_forwards_saturated_pty_echo_p95_under_measured_rtt_plus_10ms`
+      # (ADR-0070): four saturating forwards on one connection, same bound.
       - run: cargo nextest run -p qsh-testkit --test it -E 'test(/^tunnel_echo_under_load::/)'
         env:
           QSH_ACCEPTANCE_STRICT: 1

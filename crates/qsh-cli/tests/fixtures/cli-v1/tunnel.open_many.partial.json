@@ -1,0 +1,43 @@
+{
+  "command": "tunnel.open_many",
+  "data": {
+    "forwards": [
+      {
+        "actual_port": 0,
+        "bind": "127.0.0.1:<port>",
+        "forward_to": "localhost:1",
+        "index": 0,
+        "mode": "local",
+        "ok": true,
+        "tunnel_id": "<tunnel_id>"
+      },
+      {
+        "error": {
+          "code": "INVALID_ARGUMENT",
+          "details": {
+            "forward_index": 1
+          },
+          "message": "remote forward binds loopback only: this bind could not be confirmed as a loopback address, so nothing was opened on the host. Re-run `-R` with a loopback bind (omit the bind, or use `127.0.0.1` / `[::1]`).",
+          "retryable": false
+        },
+        "index": 1,
+        "ok": false
+      },
+      {
+        "actual_port": 0,
+        "bind": "127.0.0.1:<port>",
+        "dial_policy": "deny_host_local",
+        "index": 2,
+        "mode": "dynamic",
+        "ok": true,
+        "protocol": "socks5",
+        "tunnel_id": "<tunnel_id>"
+      }
+    ],
+    "host": "box",
+    "supervised": false
+  },
+  "ok": true,
+  "request_id": "<request_id>",
+  "schema": "qsh.cli/v1"
+}
