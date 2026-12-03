@@ -523,9 +523,9 @@ impl Ops {
     /// `-R` and `-D`, on one connection to one peer.
     ///
     /// Everything that can be refused without a peer is refused first
-    /// ([`validate_forward_set`]); then the route is resolved and one
+    /// (`validate_forward_set`); then the route is resolved and one
     /// connection made, `-D`'s capability gate runs once for the call, and
-    /// the forwards open in command-line order under [`open_all`]'s
+    /// the forwards open in command-line order under `open_all`'s
     /// policy. The returned [`TunnelManyHold`] is the call: render
     /// [`TunnelManyHold::data`] once and hold it.
     pub fn tunnel_open_many(&self, req: TunnelOpenManyReq) -> Result<TunnelManyHold, OpError> {
