@@ -149,3 +149,7 @@ forward가 둘 이상일 때만 새 op `tunnel.open_many`의 봉투를 쓴다. �
 
 - 호출당 32개 상한은 적당한가. 현장 구성은 넷이다.
 - 연결 사건 진단 줄을 forward마다 내는 대신 연결당 한 줄로 합치는 쪽이 낫지 않은가. 줄 모양의 호환을 우선해 forward마다로 정했으나 `forward_index`를 쓰는 소비자가 없으면 합쳐도 된다.
+
+## 개정 이력
+
+- 2026-12-04 "대역 간섭"의 측정이 나왔다. `four_forwards_saturated_pty_echo_p95_under_measured_rtt_plus_10ms`가 CI(4 vCPU)에서 p95 11.1ms와 15.8ms로 예산 10ms를 넘었다. CPU를 4개로 묶은(`taskset -c 0-3`) 재현에서 같은 포화를 forward 하나로 걸면 p95 2.0–6.9ms, 넷으로 걸면 5.5–9.3ms였고 총 flood는 1.0 GB와 1.3 GB로 비슷했다. CPU를 16개와 2개로 바꿔도 순서가 같아(2개에서 5.0–6.3ms) 원인은 CPU 부족이 아니라 스케줄링이다. 우선순위 band는 정상이었고, 문제는 `pump`가 128 KiB마다 양보한 뒤 tokio run queue 맨 뒤로 가는 구조라서 PTY 작업이 기다리는 시간이 바쁜 pump 수에 비례해 늘어난다는 점이었다. 시험 예산은 그대로 두고 `qsh_core::tunnel::splice`의 양보 cap을 바쁜 pump 수에 따라 줄이도록 고쳤다(프로세스 전체 합 256 KiB, pump당 64–128 KiB, `yield_cap_for`). 고친 뒤 같은 재현에서 forward 넷은 p95 4.2–4.6ms다. 결정 본문은 고치지 않았다.

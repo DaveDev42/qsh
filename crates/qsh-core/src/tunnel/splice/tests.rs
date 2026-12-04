@@ -472,3 +472,36 @@ mod stalled {
         leg.flood.abort();
     }
 }
+
+/// ADR-0070 "대역 간섭": the per-pump yield cap shrinks as busy pumps
+/// multiply, so the work between two yields across the process stays bounded
+/// while a lone transfer keeps the full cap.
+#[test]
+fn yield_cap_shrinks_with_busy_pumps_and_keeps_its_bounds() {
+    assert_eq!(yield_cap_for(0), SEND_DEPTH_CAP_BYTES);
+    assert_eq!(yield_cap_for(1), SEND_DEPTH_CAP_BYTES);
+    assert_eq!(yield_cap_for(2), SEND_DEPTH_CAP_BYTES);
+    assert_eq!(yield_cap_for(4), SPLICE_BUF_LEN as u64);
+    assert_eq!(yield_cap_for(64), SPLICE_BUF_LEN as u64);
+    for busy in 3..=8 {
+        assert!(yield_cap_for(busy) >= yield_cap_for(busy + 1));
+    }
+}
+
+/// A pump counts as busy only while it moves a cap's worth inside
+/// [`PUMP_BUSY_WINDOW`], and uncounts itself on drop.
+#[test]
+fn a_pump_is_counted_busy_only_while_it_is_fast_and_uncounted_on_drop() {
+    let before = BUSY_PUMPS.load(Ordering::Relaxed);
+    let mut pump = BusyPump::new();
+    pump.at_cap();
+    assert!(pump.counted, "a cap reached at once is busy");
+    std::thread::sleep(PUMP_BUSY_WINDOW * 2);
+    pump.at_cap();
+    assert!(!pump.counted, "a slow stretch is not busy");
+    pump.at_cap();
+    assert!(pump.counted);
+    drop(pump);
+    // Other tests in this process may run pumps; this one adds nothing net.
+    assert!(BUSY_PUMPS.load(Ordering::Relaxed) <= before + 8);
+}

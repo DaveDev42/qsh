@@ -39,6 +39,7 @@
 //! application cannot detect.
 
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use qsh_transport::{RecvStream, SendStream};
 use thiserror::Error;
@@ -114,6 +115,79 @@ const SPLICE_BUF_LEN: usize = 64 * 1024;
 /// constant is simpler to reason about than threading a "this direction
 /// matters" flag through every call site.
 pub(crate) const SEND_DEPTH_CAP_BYTES: u64 = 128 * 1024;
+
+/// Total bytes all busy [`pump`]s in this process may copy between two of
+/// their yields, taken together (ADR-0070 "대역 간섭"). One busy pump or two
+/// (a client and a host end sharing a process) get the full
+/// [`SEND_DEPTH_CAP_BYTES`] each; from three on the per-pump cap shrinks so
+/// the sum stays here, down to one [`SPLICE_BUF_LEN`] read.
+///
+/// **Why.** The cap above bounds one pump's stretch between yields, but a
+/// tokio task that yields goes to the back of the run queue, so the wait a
+/// PTY task sees grows with the *number* of busy pumps times the cap. With
+/// four saturating forwards on one connection that wait doubled the echo
+/// p95 against one forward (`four_forwards_saturated_pty_echo_p95_under_
+/// measured_rtt_plus_10ms`: 5.5 to 9.3 ms against 2.9 to 6.9 ms under four
+/// CPUs, the 10 ms bar missed on CI). A flat 32 KiB cap fixed that but cost
+/// a single stream about 15 % of its throughput, which the adaptive cap
+/// does not.
+const PUMP_CYCLE_BUDGET_BYTES: u64 = 2 * SEND_DEPTH_CAP_BYTES;
+
+/// A pump that moves one cap's worth of bytes inside this window counts as
+/// busy; a slower one (a mostly idle interactive stream) does not, so idle
+/// connections never shrink the cap of a transfer next to them.
+const PUMP_BUSY_WINDOW: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Pumps currently counted busy in this process.
+static BUSY_PUMPS: AtomicUsize = AtomicUsize::new(0);
+
+/// The per-pump yield cap when `busy` pumps are running: the cycle budget
+/// split between them, clamped to `[SPLICE_BUF_LEN, SEND_DEPTH_CAP_BYTES]`.
+pub(crate) fn yield_cap_for(busy: usize) -> u64 {
+    let busy = busy.max(1) as u64;
+    (PUMP_CYCLE_BUDGET_BYTES / busy).clamp(SPLICE_BUF_LEN as u64, SEND_DEPTH_CAP_BYTES)
+}
+
+/// Counts one pump in [`BUSY_PUMPS`] while it moves bytes fast enough, and
+/// uncounts it on drop (including a cancelled or erroring pump).
+struct BusyPump {
+    counted: bool,
+    window_start: std::time::Instant,
+}
+
+impl BusyPump {
+    fn new() -> Self {
+        Self {
+            counted: false,
+            window_start: std::time::Instant::now(),
+        }
+    }
+
+    /// The pump just moved a cap's worth of bytes: re-judge whether it is
+    /// busy and return the cap for its next stretch.
+    fn at_cap(&mut self) -> u64 {
+        let now = std::time::Instant::now();
+        let busy = now.duration_since(self.window_start) < PUMP_BUSY_WINDOW;
+        self.window_start = now;
+        if busy != self.counted {
+            self.counted = busy;
+            if busy {
+                BUSY_PUMPS.fetch_add(1, Ordering::Relaxed);
+            } else {
+                BUSY_PUMPS.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        yield_cap_for(BUSY_PUMPS.load(Ordering::Relaxed))
+    }
+}
+
+impl Drop for BusyPump {
+    fn drop(&mut self) {
+        if self.counted {
+            BUSY_PUMPS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
 
 /// QUIC application error code used to reset a tunnel stream whose splice
 /// died mid-transfer. Internal (like `crate::server`'s `RESET_CODE_*` and
@@ -260,6 +334,8 @@ where
     }
     let mut buf = vec![0u8; SPLICE_BUF_LEN];
     let mut since_yield = 0u64;
+    let mut busy = BusyPump::new();
+    let mut cap = SEND_DEPTH_CAP_BYTES;
     loop {
         let n = from.read(&mut buf).await?;
         if n == 0 {
@@ -274,8 +350,9 @@ where
         // many iterations back-to-back with no scheduling opportunity for
         // anything else on this runtime.
         since_yield += n as u64;
-        if since_yield >= SEND_DEPTH_CAP_BYTES {
+        if since_yield >= cap {
             since_yield = 0;
+            cap = busy.at_cap();
             tokio::task::yield_now().await;
         }
     }
