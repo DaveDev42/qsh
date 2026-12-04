@@ -522,6 +522,15 @@ async fn tunnel_saturated_pty_echo_p95_under_measured_rtt_plus_10ms() {
 /// four-`-L` `tunnel open` call carries) must not push the PTY echo past
 /// the same bound as one. Per-forward queues share the connection's
 /// priority bands, so more bulk streams must not lengthen the echo path.
+///
+/// This test first failed on 4-vCPU CI (p95 11.1 and 15.8 ms) and under
+/// `taskset -c 0-3` locally (5.5-9.3 ms against 2.0-6.9 ms for one forward,
+/// with a similar total flood). The number of CPUs did not change the order
+/// (16 CPUs, 2 CPUs), so it was not raw CPU headroom: every busy splice
+/// task yields to the back of the tokio run queue, and the echo path's wait
+/// grew with the number of busy splices. The fix is in the splice pump
+/// (`qsh_core::tunnel::splice::yield_cap_for`), not in this test: the bar and
+/// the four-forward load are unchanged.
 #[tokio::test(flavor = "multi_thread")]
 async fn four_forwards_saturated_pty_echo_p95_under_measured_rtt_plus_10ms() {
     if !gate_requested() {
