@@ -1225,17 +1225,9 @@ impl DynamicTunnelGuard {
     /// exit on its own — unlike [`finish`](Self::finish), this does not
     /// force-kill. Returns whether it exited before the deadline.
     ///
-    /// `qsh tunnel open --dynamic` installs no signal handler on this path
-    /// (`run_tunnel_open_dynamic` in `crates/qsh-cli/src/main.rs` ends in
-    /// `Ops::tunnel_dynamic`'s `TunnelHold::hold()`, whose `wait_for_end`
-    /// selects only on the forward's own listener failing or the
-    /// connection dying — no signal arm; contrast `run_serve`/`run_listen`/
-    /// `run_reverse`, which do wire in `shutdown_signal`), so this `SIGTERM` kills by the
-    /// default disposition — process death, not a graceful listener
-    /// release. `socks_curl.rs`'s port-re-bind check only needs the
-    /// process gone, which is enough for the kernel to free the listen
-    /// socket; it does not exercise a graceful-shutdown code path, because
-    /// there is none on this path yet.
+    /// `qsh tunnel open --dynamic` handles this stop gracefully (ADR-0071:
+    /// it releases the listener, closes the connection and exits `0`), so
+    /// the child's own exit is what frees the listen socket.
     pub fn terminate_and_wait(mut self, timeout: Duration) -> bool {
         // A child that cannot be sent the event is killed: the caller only
         // needs the process gone for the listen socket to be released.

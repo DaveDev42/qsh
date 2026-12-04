@@ -57,6 +57,8 @@ mod trust_pairing_live;
 mod trust_ssh_preview;
 mod tui_expect;
 mod tunnel_e2e;
+#[cfg(unix)]
+mod tunnel_shutdown;
 mod tunnel_supervise;
 mod tunnel_supervise_cli;
 mod version;

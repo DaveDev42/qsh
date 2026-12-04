@@ -1923,7 +1923,7 @@ fn run_tunnel_open(cli: &Cli, ops: &Ops, args: &TunnelOpenArgs) -> i32 {
         Ok(hold) => hold,
         Err(err) => return report_error(cli, TunnelOpenOp::COMMAND, &err),
     };
-    let shutdown = arm_supervised_shutdown(&hold, args.supervise);
+    let shutdown = arm_tunnel_shutdown(&hold);
     let rendered = if cli.wants_json() {
         match serde_json::to_value(hold.tunnel()) {
             Ok(value) => emit(Envelope::success(TunnelOpenOp::COMMAND, value).print()),
@@ -1978,7 +1978,7 @@ fn run_tunnel_open_dynamic(cli: &Cli, ops: &Ops, args: &TunnelOpenArgs) -> i32 {
         Ok(hold) => hold,
         Err(err) => return report_error(cli, TunnelDynamicOp::COMMAND, &err),
     };
-    let shutdown = arm_supervised_shutdown(&hold, args.supervise);
+    let shutdown = arm_tunnel_shutdown(&hold);
     let rendered = if cli.wants_json() {
         match serde_json::to_value(hold.dynamic_tunnel()) {
             Ok(value) => emit(Envelope::success(TunnelDynamicOp::COMMAND, value).print()),
@@ -2104,11 +2104,7 @@ fn run_tunnel_open_many(
         Ok(hold) => hold,
         Err(err) => return report_error(cli, TunnelOpenManyOp::COMMAND, &err),
     };
-    let shutdown = if args.supervise == 0 {
-        None
-    } else {
-        TunnelShutdown::arm(&hold.runtime_handle())
-    };
+    let shutdown = TunnelShutdown::arm(&hold.runtime_handle());
     let rendered = if cli.wants_json() {
         match serde_json::to_value(hold.data()) {
             Ok(value) => emit(Envelope::success(TunnelOpenManyOp::COMMAND, value).print()),
@@ -2214,20 +2210,15 @@ impl TunnelShutdown {
     }
 }
 
-/// Only a `--supervise` tunnel gets a signal handler; an unsupervised one
-/// keeps the default disposition (ADR-0023 decision 11).
-fn arm_supervised_shutdown(
-    hold: &qsh_core::TunnelHold,
-    supervise_ms: u32,
-) -> Option<TunnelShutdown> {
-    if supervise_ms == 0 {
-        return None;
-    }
+/// Every `tunnel open` gets the signal handler, supervised or not (ADR-0071,
+/// which amends ADR-0023 decision 11): the stop closes each forward, closes
+/// the connection so the peer hears `CONNECTION_CLOSE`, and exits `0`.
+fn arm_tunnel_shutdown(hold: &qsh_core::TunnelHold) -> Option<TunnelShutdown> {
     TunnelShutdown::arm(&hold.runtime_handle())
 }
 
 /// Block on a tunnel and turn its end into an exit status: the error that
-/// ended it on stderr and `255`, or, for a supervised tunnel told to stop,
+/// ended it on stderr and `255`, or, for a tunnel told to stop (SIGINT/SIGTERM, ADR-0071),
 /// a quiet `0`.
 fn hold_tunnel(hold: qsh_core::TunnelHold, shutdown: Option<TunnelShutdown>) -> i32 {
     let ended = match shutdown {
