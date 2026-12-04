@@ -2,7 +2,7 @@
 
 **상태:** 확정. 구현과 어긋나는 내용을 발견하면 이 문서를 먼저 갱신한다. 개정 기록은 git 이력에 있다.
 
-**현재 위치:** P2(ADR-0050)의 마일스톤 여섯은 2026-11-11까지 모두 닫혔고(아래 §6 마감 노트), 그 뒤에 연 M27(listen과 serve를 한 endpoint에, ADR-0059)도 2026-11-11 닫혔다(§7). 2026-11-13 M28(iroh relay route와 transport backend 경계, ADR-0061)을 열고 같은 날 닫았다(§7). 릴리스 태그는 `v0.7.0`이고, 같은 날부터 이튿날까지 M28 후속 패치 `v0.7.1`·`v0.7.2`와 `v0.8.0`(ADR-0062~0065)이 나갔다(§7 M28 아래 "M28 뒤 릴리스"). 2026-12-03 M29(한 `qsh tunnel open`에 forward 여럿, ADR-0070)를 열고 같은 날 닫았다(§7, 릴리스 태그 `v0.10.0`). 지금 열린 마일스톤은 없다. M28 뒤 남은 후속은 `PLAN.md` §5, 남은 사람 몫은 `PLAN.md` §0, M27 뒤 dave-environment 후속은 `PLAN.md` §3에 있다.
+**현재 위치:** P2(ADR-0050)의 마일스톤 여섯은 2026-11-11까지 모두 닫혔고(아래 §6 마감 노트), 그 뒤에 연 M27(listen과 serve를 한 endpoint에, ADR-0059)도 2026-11-11 닫혔다(§7). 2026-11-13 M28(iroh relay route와 transport backend 경계, ADR-0061)을 열고 같은 날 닫았다(§7). 릴리스 태그는 `v0.7.0`이고, 같은 날부터 이튿날까지 M28 후속 패치 `v0.7.1`·`v0.7.2`와 `v0.8.0`(ADR-0062~0065)이 나갔다(§7 M28 아래 "M28 뒤 릴리스"). 2026-12-03 M29(한 `qsh tunnel open`에 forward 여럿, ADR-0070)를 열고 같은 날 닫았다(§7, 릴리스 태그 `v0.10.0`, 후속 패치 `v0.10.1`). 지금 열린 마일스톤은 없다. M28 뒤 남은 후속은 `PLAN.md` §5, 남은 사람 몫은 `PLAN.md` §0, M27 뒤 dave-environment 후속은 `PLAN.md` §3에 있다.
 
 이 문서는 P0 MVP(M0~M10), P1(M11~M20), P2(M21~M26, ADR-0050)의 canonical 마일스톤 기록이다. 각 마일스톤의 "수용 기준"이 곧 완료 정의(Definition of Done)이고, 수용 기준을 통과하는 테스트나 시연 없이는 마일스톤을 닫지 않는다. SC 번호는 PRD §15 성공 기준의 순번이다(SC1: 신규 두 장비 5분 내 연결, SC2: 한 명령 접속, SC3: 네트워크 전환 ≥95% 유지/resume, SC4: resume 가능한 단절에서 output 무손실, SC5: client crash가 remote PTY를 죽이지 않음, SC6: 모든 privileged op의 ACL 추적성, SC7: 공개 beta 전 독립 보안 리뷰).
 
@@ -475,3 +475,4 @@ P2를 닫은 뒤 사용자가 연 마일스톤이다. §6.1의 원칙을 그대�
 - **크기:** 1~1.5ew(추정)
 - **수용 기준:** ADR-0070 "구현이 갚아야 할 시험"의 L2·L3·L4·L6·인가·수용 항목이 근거 시험으로 충족되고, `docs/CLI.md` §2·§6.9·§6.14와 man 페이지가 구현과 같을 때 닫는다. 사람 캠페인(`office`에서 holder 넷을 하나로 합친 구성)은 닫는 조건이 아니라 `PLAN.md` §0으로 넘긴다.
 - **마감 (2026-12-03).** 에이전트 몫이 모두 착지했다. core(`9f33e4d8`), CLI와 계약(`7a756ce0`), 문서 v0.111(`3b6bb703`), 보정(`e84d9867`), PR #19 merge `1a25e8e0`. 대응표는 `PLAN.md` §4.2. 버전 올림 `72515b92`, 태그 `v0.10.0`. 다중 forward echo 수용 시험은 CI 첫 회에 p95 11.1 ms로 예산(10 ms)을 넘었다가 재실행에서 통과했다(여유가 작다, `RELEASE-NOTES.md` v0.10.0). `office` 캠페인은 `PLAN.md` §0.9.
+- **M29 뒤 릴리스 (2026-12-04, 마일스톤 밖).** `v0.10.1`(`f04ae9c5`): `--supervise` 없는 `qsh tunnel open`도 SIGTERM·SIGINT에 forward와 connection을 닫고 exit 0으로 끝난다(ADR-0071, `586f4465`). 이전에는 기본 동작으로 죽어 host가 45초 idle timeout까지 `-R` listener를 쥐었고, `office`의 `-R` holder가 재시작 뒤 53~61초 bind에 실패했다. 배포 뒤 같은 재시작에서 `-R`은 약 5초에 돌아왔다. 같은 태그에 바쁜 splice pump 수에 맞춘 양보 상한(`c05c6faa`, ADR-0070 개정 이력)과 다중 forward echo 시험의 teardown 시간 상한(`c3bc2df3`)이 실렸다. `office`는 `-R`이 모든 forward를 함께 멈추지 않도록 `-R`만 따로 두고 나머지 셋을 한 호출로 합쳤다(dave-environment `12ce2905`).
