@@ -9,10 +9,12 @@ it with that tag's name.
 The GitHub Release page for a tag carries the commit list; this file
 carries the parts that do not change commit to commit.
 
-## `<tag>`
+## `v0.10.1`
 
 Every `qsh tunnel open` now stops cleanly on SIGTERM and SIGINT, with or
-without `--supervise` (ADR-0071).
+without `--supervise` (ADR-0071), and busy forwards on one connection no
+longer delay interactive echo. No contract change beyond the exit status
+below.
 
 ### Changes
 
@@ -28,6 +30,11 @@ without `--supervise` (ADR-0071).
 - Exit status on SIGTERM or SIGINT is 0, not a signal status. A service
   manager or script that read the old signal death as the stop result sees
   0 instead.
+- Splice pumps now yield to other tasks sooner when several of them are
+  busy at once: each pump's share shrinks with the number of busy pumps,
+  so four saturated forwards on one connection keep the PTY echo under the
+  same bound as one (ADR-0070 개정 이력). One or two busy pumps keep the
+  old 128 KiB step and single-stream throughput.
 - No wire, envelope, `ErrorCode` or help text change.
 
 ### What is still unproven
@@ -41,6 +48,12 @@ without `--supervise` (ADR-0071).
 - Not measured over an iroh relay path or during a heavy transfer: whether
   `CONNECTION_CLOSE` reaches the peer within the bounded close wait. If it
   does not, the host falls back to the idle timeout.
+- The four-forward echo acceptance test once ran past its 180 s limit on a
+  CI runner without reproducing locally in 36 runs. Its teardown is now
+  bounded so a recurrence names the step that stalled.
+
+Everything `v0.10.0` lists is still unproven too, except the echo margin
+with four forwards, which this release addresses.
 
 ## `v0.10.0`
 
