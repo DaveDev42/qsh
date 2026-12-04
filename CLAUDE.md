@@ -97,3 +97,11 @@ If a change requires putting logic in `qsh-cli` to make something work, that's a
 - Once a source file passes roughly 800 lines, its inline `#[cfg(test)]` module moves to a sibling `tests.rs` reached by `mod tests;`; `crates/qsh-core/src/pty/` is the pattern to copy.
 - `PLAN.md` and `docs/ROADMAP.md` are edited by the main session only.
 - This repository is public. Never write the maintainer's employer, its machines' real host names, its VPN product, its domains, or any public IP that is not from a documentation range into files, commit or tag messages, issues, PRs or release notes. Call such a peer `office` (a remote peer behind a corporate VPN) and use `203.0.113.0/24` for example addresses. The history was rewritten on 2026-11-17 to remove these; keep it that way.
+
+## Autonomy scope
+
+- Do without asking: fixes and tests. Commit to main and push each finished unit once the seven pre-commit checks (see Commands) are green and the public-repo banned-words rule (see Conventions) is satisfied. Covers platform-neutral code and docs.
+- Stop and report (do only the rest): tag pushes and releases; repository settings; platform-specific code goes through a PR (see Commands); `PLAN.md` and `docs/ROADMAP.md` stay main-session only (see Conventions).
+- How to land: follow the repository rules above (direct commit to main, batched pushes), through the normal pre-commit checks.
+- The global confirmation rules (Slack, hard-to-undo actions, guards) do not widen under this section.
+- Anything that differs per task is edited, for that task only, when the task starts. (Dave 2026-12-04)
