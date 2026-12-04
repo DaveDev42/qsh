@@ -9,6 +9,39 @@ it with that tag's name.
 The GitHub Release page for a tag carries the commit list; this file
 carries the parts that do not change commit to commit.
 
+## `<tag>`
+
+Every `qsh tunnel open` now stops cleanly on SIGTERM and SIGINT, with or
+without `--supervise` (ADR-0071).
+
+### Changes
+
+- A holder without `--supervise` used to die on SIGTERM with the default
+  disposition: exit 143, nothing sent to the peer. A `-R` holder's listener
+  then stayed bound on the host until the 45 s idle timeout, so a restarted
+  holder failed to bind for about a minute (53 to 61 s measured on a
+  Windows hub). Now SIGTERM and SIGINT (on Windows Ctrl-C, `CTRL_BREAK` and
+  console close) close every forward, send a best-effort
+  `RemoteForwardClose` for each `-R`, close the connection so the peer gets
+  `CONNECTION_CLOSE`, and exit 0. This covers a single forward, `--dynamic`
+  and multi-forward calls. `--supervise` behaves as before.
+- Exit status on SIGTERM or SIGINT is 0, not a signal status. A service
+  manager or script that read the old signal death as the stop result sees
+  0 instead.
+- No wire, envelope, `ErrorCode` or help text change.
+
+### What is still unproven
+
+- SIGKILL, a crash, power loss and a dead network still leave the host's
+  `-R` listener until the 45 s idle timeout. A restarted holder can fail to
+  bind in that window. A test pins this limit.
+- Not measured on a Windows host: whether the same address can be bound
+  again right after the host drops the listener. The tests run on Linux
+  only; no CI job sends the Windows stop event.
+- Not measured over an iroh relay path or during a heavy transfer: whether
+  `CONNECTION_CLOSE` reaches the peer within the bounded close wait. If it
+  does not, the host falls back to the idle timeout.
+
 ## `v0.10.0`
 
 One `qsh tunnel open` can now carry several forwards over one connection

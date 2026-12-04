@@ -25,15 +25,10 @@
 //! (the process teardown
 //! [`port_rebinds_after_the_holder_exits_and_the_new_listener_still_works`]
 //! needs) sends the platform's stop, `SIGTERM` on unix and `CTRL_BREAK` to the
-//! child's own process group on Windows — `qsh tunnel open --dynamic`
-//! installs no signal handler on this path (`run_tunnel_open_dynamic` in
-//! `crates/qsh-cli/src/main.rs` ends in `Ops::tunnel_dynamic`'s
-//! `TunnelHold::hold()`, whose `wait_for_end` selects only on the forward's
-//! own listener failing or the connection dying — no signal arm; contrast
-//! `run_serve`/`run_listen`/`run_reverse`, which do wire in
-//! `shutdown_signal`), so this is process death by the default
-//! disposition, not a graceful release, that frees the listen port. On
-//! Windows `curl` is `curl.exe`, which ships with Windows 10 1803 and later,
+//! child's own process group on Windows — and `qsh tunnel open --dynamic`
+//! handles that stop gracefully (ADR-0071: every `tunnel open` closes its
+//! forwards and the connection and exits `0`), which is what frees the
+//! listen port. On Windows `curl` is `curl.exe`, which ships with Windows 10 1803 and later,
 //! and `locate_curl` skips the unix executable-bit check there. Nothing in
 //! this file reads a unix permission, so there is no DACL assertion to put in
 //! its place: the account-only protection of the files `qsh` creates is
@@ -592,9 +587,8 @@ fn acl_deny_blocks_curl_and_leaves_one_structural_audit_record() {
 // ---------------------------------------------------------------------
 
 /// Port re-bind after exit: terminating the `tunnel open --dynamic` holder
-/// ends the process (`terminate_and_wait`'s own doc — this path installs no
-/// signal handler, so `SIGTERM` is plain process death, not a graceful
-/// listener release). What this pins is not `SO_REUSEADDR` (tokio's
+/// ends the process (`terminate_and_wait`'s own doc: the stop is handled
+/// gracefully, ADR-0071, and the listener goes with the process). What this pins is not `SO_REUSEADDR` (tokio's
 /// `TcpListener::bind`, `crates/qsh-core/src/tunnel/dynamic.rs`'s
 /// `bind_with_limits`, sets it exactly as `std` does, so that alone
 /// distinguishes nothing) but two separate facts: the holder's death

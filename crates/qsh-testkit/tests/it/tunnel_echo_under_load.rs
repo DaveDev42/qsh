@@ -268,16 +268,42 @@ async fn drain_flood(addr: SocketAddr, stop: Arc<AtomicBool>) -> u64 {
     let mut buf = vec![0u8; SATURATE_CHUNK_BYTES];
     let mut received: u64 = 0;
     loop {
-        let n = conn.read(&mut buf).await.expect("read a saturating chunk");
-        if n == 0 {
-            break;
+        // Poll `stop` on a tick as well as after each read, so a forward
+        // that went quiet (no byte ever arrives to wake the read) still
+        // ends once the measurement is over instead of pinning the test.
+        match tokio::time::timeout(STOP_POLL, conn.read(&mut buf)).await {
+            Err(_elapsed) => {}
+            Ok(read) => {
+                let n = read.expect("read a saturating chunk");
+                if n == 0 {
+                    break;
+                }
+                received += n as u64;
+            }
         }
-        received += n as u64;
         if stop.load(Ordering::Relaxed) {
             break;
         }
     }
     received
+}
+
+/// How often [`drain_flood`] re-checks the stop flag while no data arrives.
+const STOP_POLL: Duration = Duration::from_millis(100);
+
+/// Bound on each teardown step after the measurement loop (drain tasks,
+/// flood sources, harness shutdown). A step that does not finish in this
+/// time fails the test naming the step, instead of leaving the job to hit
+/// its own timeout with no output.
+pub(super) const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Await `fut` for at most [`TEARDOWN_TIMEOUT`], panicking with `step`.
+pub(super) async fn bounded<T>(step: &str, fut: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(TEARDOWN_TIMEOUT, fut)
+        .await
+        .unwrap_or_else(|_| {
+            panic!("teardown step `{step}` did not finish within {TEARDOWN_TIMEOUT:?}")
+        })
 }
 
 /// What one saturate-and-echo run measured.
@@ -408,9 +434,9 @@ pub(super) async fn measure_saturated_echo_over(
         // The round originates here, on the client — see the module
         // doc's "The metric".
         let send_at = Instant::now();
-        attached
-            .send_input(&marker)
+        tokio::time::timeout(ROUND_TIMEOUT, attached.send_input(&marker))
             .await
+            .unwrap_or_else(|_| panic!("round {round}: send_input blocked for {ROUND_TIMEOUT:?}"))
             .expect("send one echo round's input");
 
         let (echoed, recv_at) = loop {
@@ -458,11 +484,11 @@ pub(super) async fn measure_saturated_echo_over(
     stop.store(true, Ordering::Relaxed);
     let mut drained_bytes = 0;
     for drain in drains {
-        drained_bytes += drain.await.expect("drain task");
+        drained_bytes += bounded("drain_flood", drain).await.expect("drain task");
     }
     let mut flood_bytes = 0;
     for (_flood, done) in floods {
-        flood_bytes += done.await.unwrap_or(0);
+        flood_bytes += bounded("flood source done", done).await.unwrap_or(0);
     }
 
     attached.finish();
@@ -493,7 +519,7 @@ async fn tunnel_saturated_pty_echo_p95_under_measured_rtt_plus_10ms() {
     let mut session = h.session().await;
     let measured = measure_saturated_echo(&mut session, &h.pipes).await;
     session.close();
-    h.shutdown().await;
+    bounded("harness shutdown", h.shutdown()).await;
 
     let p95 = measured.p95();
     let report = measured.report();
@@ -541,7 +567,7 @@ async fn four_forwards_saturated_pty_echo_p95_under_measured_rtt_plus_10ms() {
     let mut session = h.session().await;
     let measured = measure_saturated_echo_over(&mut session, &h.pipes, 4).await;
     session.close();
-    h.shutdown().await;
+    bounded("harness shutdown", h.shutdown()).await;
 
     let report = measured.report();
     eprintln!("four_forwards_saturated_pty_echo_p95_under_measured_rtt_plus_10ms: {report}");

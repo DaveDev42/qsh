@@ -603,7 +603,7 @@ impl TunnelHold {
 
     /// [`Self::hold`] that also returns when `shutdown` resolves: `None`
     /// then, a deliberate end that is not a failure (ADR-0023 decision 11:
-    /// a supervised tunnel ends with exit `0` on SIGINT/SIGTERM); `Some`
+    /// a tunnel ends with exit `0` on SIGINT/SIGTERM, amended to every tunnel by ADR-0071); `Some`
     /// is the error that ended the tunnel on its own. The tunnel is torn
     /// down either way.
     pub fn hold_until(
